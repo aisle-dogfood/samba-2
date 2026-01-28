@@ -52,20 +52,37 @@ static NTSTATUS gp_do_list(const char *, struct gp_list_state *);
 /* Create a temporary policy directory */
 static const char *gp_tmpdir(TALLOC_CTX *mem_ctx)
 {
-	char *gp_dir = talloc_asprintf(mem_ctx, "%s/policy", tmpdir());
+	char *gp_dir_template;
+	char *gp_dir;
 	struct stat st;
-	int rv;
 
-	if (gp_dir == NULL) return NULL;
+	/* Create a secure template for mkdtemp */
+	gp_dir_template = talloc_asprintf(mem_ctx, "%s/policy-XXXXXX", tmpdir());
+	if (gp_dir_template == NULL) return NULL;
 
-	if (stat(gp_dir, &st) != 0) {
-		rv = mkdir(gp_dir, 0755);
-		if (rv < 0) {
-			DEBUG(0, ("Failed to create directory %s: %s\n",
-					gp_dir, strerror(errno)));
-			talloc_free(gp_dir);
-			return NULL;
-		}
+	/* Use mkdtemp to create a unique directory with 0700 permissions */
+	gp_dir = mkdtemp(gp_dir_template);
+	if (gp_dir == NULL) {
+		DEBUG(0, ("Failed to create secure temporary directory: %s\n",
+				strerror(errno)));
+		talloc_free(gp_dir_template);
+		return NULL;
+	}
+
+	/* Verify the created directory is not a symlink */
+	if (lstat(gp_dir, &st) != 0) {
+		DEBUG(0, ("Failed to stat directory %s: %s\n",
+				gp_dir, strerror(errno)));
+		talloc_free(gp_dir_template);
+		return NULL;
+	}
+
+	if (S_ISLNK(st.st_mode)) {
+		DEBUG(0, ("Security: directory %s is a symlink, aborting\n",
+				gp_dir));
+		rmdir(gp_dir);
+		talloc_free(gp_dir_template);
+		return NULL;
 	}
 
 	return gp_dir;
@@ -204,6 +221,8 @@ static NTSTATUS gp_get_file (struct smbcli_tree *tree, const char *remote_src,
 	size_t buf_size = 1024;
 	size_t file_size;
 	uint16_t attr;
+	int open_flags;
+	struct stat st;
 
 	/* Open the remote file */
 	fh_remote = smbcli_open(tree, remote_src, O_RDONLY, DENY_NONE);
@@ -212,10 +231,44 @@ static NTSTATUS gp_get_file (struct smbcli_tree *tree, const char *remote_src,
 		return NT_STATUS_UNSUCCESSFUL;
 	}
 
-	/* Open the local file */
-	fh_local = open(local_dst, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	/* Open the local file with O_NOFOLLOW to prevent symlink attacks */
+#ifdef O_NOFOLLOW
+	open_flags = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW;
+#else
+	open_flags = O_WRONLY | O_CREAT | O_EXCL;
+#endif
+
+	/* First try to create the file exclusively */
+	fh_local = open(local_dst, open_flags, 0600);
+	
+	/* If file exists, verify it's not a symlink before truncating */
+	if (fh_local == -1 && errno == EEXIST) {
+		if (lstat(local_dst, &st) != 0) {
+			DEBUG(0, ("Failed to stat existing file: %s: %s\n",
+					local_dst, strerror(errno)));
+			smbcli_close(tree, fh_remote);
+			return NT_STATUS_UNSUCCESSFUL;
+		}
+
+		if (S_ISLNK(st.st_mode)) {
+			DEBUG(0, ("Security: refusing to overwrite symlink: %s\n",
+					local_dst));
+			smbcli_close(tree, fh_remote);
+			return NT_STATUS_UNSUCCESSFUL;
+		}
+
+		/* Safe to truncate existing regular file */
+#ifdef O_NOFOLLOW
+		open_flags = O_WRONLY | O_TRUNC | O_NOFOLLOW;
+#else
+		open_flags = O_WRONLY | O_TRUNC;
+#endif
+		fh_local = open(local_dst, open_flags, 0600);
+	}
+
 	if (fh_local == -1) {
-		DEBUG(0, ("Failed to open local file: %s\n", local_dst));
+		DEBUG(0, ("Failed to open local file: %s: %s\n",
+				local_dst, strerror(errno)));
 		smbcli_close(tree, fh_remote);
 		return NT_STATUS_UNSUCCESSFUL;
 	}
@@ -304,13 +357,32 @@ static NTSTATUS gp_get_files(struct smbcli_tree *tree, const char *share_path,
 
 		/* If the entry is a directory, create it. */
 		if (list->files[i].is_directory == true) {
-			rv = mkdir(full_local_path, 0755);
-			if (rv < 0) {
+			struct stat st;
+
+			/* Use restrictive permissions for subdirectories */
+			rv = mkdir(full_local_path, 0700);
+			if (rv < 0 && errno != EEXIST) {
 				DEBUG(0, ("Failed to create directory %s: %s\n",
 						full_local_path, strerror(errno)));
 				talloc_free(mem_ctx);
 				return NT_STATUS_UNSUCCESSFUL;
 			}
+
+			/* Verify the directory is not a symlink */
+			if (lstat(full_local_path, &st) != 0) {
+				DEBUG(0, ("Failed to stat directory %s: %s\n",
+						full_local_path, strerror(errno)));
+				talloc_free(mem_ctx);
+				return NT_STATUS_UNSUCCESSFUL;
+			}
+
+			if (S_ISLNK(st.st_mode)) {
+				DEBUG(0, ("Security: directory %s is a symlink, aborting\n",
+						full_local_path));
+				talloc_free(mem_ctx);
+				return NT_STATUS_UNSUCCESSFUL;
+			}
+
 			continue;
 		}
 
@@ -382,12 +454,28 @@ NTSTATUS gp_fetch_gpt (struct gp_context *gp_ctx, struct gp_object *gpo,
 
 	/* Create the GPO dir if it does not exist */
 	if (stat(local_path, &st) != 0) {
-		rv = mkdir(local_path, 0755);
+		rv = mkdir(local_path, 0700);
 		if (rv < 0) {
-			DEBUG(0, ("Could not create local path\n"));
+			DEBUG(0, ("Could not create local path: %s\n",
+					strerror(errno)));
 			talloc_free(mem_ctx);
 			return NT_STATUS_UNSUCCESSFUL;
 		}
+	}
+
+	/* Verify the GPO directory is not a symlink */
+	if (lstat(local_path, &st) != 0) {
+		DEBUG(0, ("Failed to stat GPO directory %s: %s\n",
+				local_path, strerror(errno)));
+		talloc_free(mem_ctx);
+		return NT_STATUS_UNSUCCESSFUL;
+	}
+
+	if (S_ISLNK(st.st_mode)) {
+		DEBUG(0, ("Security: GPO directory %s is a symlink, aborting\n",
+				local_path));
+		talloc_free(mem_ctx);
+		return NT_STATUS_UNSUCCESSFUL;
 	}
 
 	/* Get the file list */
@@ -591,9 +679,9 @@ NTSTATUS gp_create_gpt(struct gp_context *gp_ctx, const char *name,
 	policy_dir = talloc_asprintf(mem_ctx, "%s/%s", tmp_dir, name);
 	NT_STATUS_HAVE_NO_MEMORY(policy_dir);
 
-	/* Create the directories */
+	/* Create the directories with restrictive permissions */
 
-	rv = mkdir(policy_dir, 0755);
+	rv = mkdir(policy_dir, 0700);
 	if (rv < 0) {
 		DEBUG(0, ("Could not create the policy dir: %s\n", policy_dir));
 		talloc_free(mem_ctx);
@@ -602,7 +690,7 @@ NTSTATUS gp_create_gpt(struct gp_context *gp_ctx, const char *name,
 
 	tmp_str = talloc_asprintf(mem_ctx, "%s/User", policy_dir);
 	NT_STATUS_HAVE_NO_MEMORY(tmp_str);
-	rv = mkdir(tmp_str, 0755);
+	rv = mkdir(tmp_str, 0700);
 	if (rv < 0) {
 		DEBUG(0, ("Could not create the User dir: %s\n", tmp_str));
 		talloc_free(mem_ctx);
@@ -611,7 +699,7 @@ NTSTATUS gp_create_gpt(struct gp_context *gp_ctx, const char *name,
 
 	tmp_str = talloc_asprintf(mem_ctx, "%s/Machine", policy_dir);
 	NT_STATUS_HAVE_NO_MEMORY(tmp_str);
-	rv = mkdir(tmp_str, 0755);
+	rv = mkdir(tmp_str, 0700);
 	if (rv < 0) {
 		DEBUG(0, ("Could not create the Machine dir: %s\n", tmp_str));
 		talloc_free(mem_ctx);
@@ -622,7 +710,11 @@ NTSTATUS gp_create_gpt(struct gp_context *gp_ctx, const char *name,
 
 	tmp_str = talloc_asprintf(mem_ctx, "%s/GPT.INI", policy_dir);
 	NT_STATUS_HAVE_NO_MEMORY(tmp_str);
-	fd = open(tmp_str, O_CREAT | O_WRONLY, 0644);
+#ifdef O_NOFOLLOW
+	fd = open(tmp_str, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0600);
+#else
+	fd = open(tmp_str, O_CREAT | O_EXCL | O_WRONLY, 0600);
+#endif
 	if (fd < 0) {
 		DEBUG(0, ("Could not create the GPT.INI: %s\n", tmp_str));
 		talloc_free(mem_ctx);
