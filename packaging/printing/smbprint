@@ -10,6 +10,12 @@
 # script. You will need to create the spool directory /usr/spool/smb with
 # appropriate permissions and ownerships for your system.
 
+# Enable strict error handling
+set -eu -o pipefail
+
+# Disable pathname expansion
+set -f
+
 # Set these to the server and service you wish to print to
 # In this example I have a WfWg PC called "lapland" that has a printer
 # exported called "printer" with no password.
@@ -47,8 +53,8 @@
 #   Concat this with /.config to get the config file.
 #
 eval acct_file="\${$#}"
-spool_dir=$(dirname $acct_file)
-config_file=$spool_dir/.config
+spool_dir=$(dirname "$acct_file")
+config_file="$spool_dir/.config"
 
 # Should read the following variables set in the config file:
 #   share
@@ -56,9 +62,65 @@ config_file=$spool_dir/.config
 #   user
 #   password
 
-eval $(cat $config_file)
+# Verify config file ownership and permissions (must be owned by root with restrictive permissions)
+if [ -f "$config_file" ]; then
+	# Check if file is owned by root (UID 0)
+	file_owner=$(stat -c '%u' "$config_file" 2>/dev/null || stat -f '%u' "$config_file" 2>/dev/null || echo "unknown")
+	if [ "$file_owner" != "0" ]; then
+		echo "Error: $config_file must be owned by root" >&2
+		exit 1
+	fi
+	
+	# Check if file has restrictive permissions (not writable by group or others)
+	file_perms=$(stat -c '%a' "$config_file" 2>/dev/null || stat -f '%Lp' "$config_file" 2>/dev/null || echo "unknown")
+	# Permissions should be 600 or more restrictive (no group/other write)
+	if [ "$file_perms" != "600" ] && [ "$file_perms" != "400" ]; then
+		# Check if group or others have write permission
+		if [ "$file_perms" != "unknown" ]; then
+			group_write=$(echo "$file_perms" | cut -c2)
+			other_write=$(echo "$file_perms" | cut -c3)
+			if [ "$group_write" -ge 2 ] 2>/dev/null || [ "$other_write" -ge 2 ] 2>/dev/null; then
+				echo "Error: $config_file has insecure permissions (must not be writable by group or others)" >&2
+				exit 1
+			fi
+		fi
+	fi
+fi
 
-share=$(echo $share | sed "s/[\]/\//g")
+# Initialize variables to empty values
+share=""
+hostip=""
+user=""
+password=""
+workgroup=""
+translate=""
+
+# Safely parse the config file with allow-listed keys only
+if [ -f "$config_file" ]; then
+	while IFS='=' read -r key val || [ -n "$key" ]; do
+		# Skip empty lines and comments
+		case "$key" in
+			''|'#'*) continue ;;
+		esac
+		
+		# Remove leading/trailing whitespace from key
+		key=$(echo "$key" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+		
+		# Only accept allow-listed configuration keys
+		case "$key" in
+			share|hostip|user|password|workgroup|translate)
+				# Safely assign the value to the variable
+				eval "$key=\$val"
+				;;
+			*)
+				# Ignore unknown keys
+				continue
+				;;
+		esac
+	done < "$config_file"
+fi
+
+share=$(echo "$share" | sed "s/[\]/\//g")
 
 if [ "$user" != "" ]; then
 	usercmd="-U"
@@ -77,8 +139,8 @@ if [ "$translate" = "yes" ]; then
 else
 	command="print -"
 fi
-#echo $share $password $translate $x_command > /tmp/smbprint.log
+#echo "$share" "$password" "$translate" "$x_command" > /tmp/smbprint.log
 
 cat | /usr/bin/smbclient "$share" "$password" -E ${hostip:+-I} \
-	$hostip -N -P $usercmd "$user" $workgroupcmd "$workgroup" \
+	${hostip:+"$hostip"} -N -P ${usercmd:+"$usercmd"} ${user:+"$user"} ${workgroupcmd:+"$workgroupcmd"} ${workgroup:+"$workgroup"} \
 	-c "$command" 2>/dev/null
