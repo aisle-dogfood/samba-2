@@ -71,8 +71,35 @@ kafs_settoken_rxkad(const char *cell, struct ClearToken *ct,
 		    void *ticket, size_t ticket_len)
 {
     struct ViceIoctl parms;
-    char buf[2048], *t;
+    char *buf, *t;
     int32_t sizeof_x;
+    size_t cell_len, total_size;
+    int ret;
+
+    /* Calculate required buffer size */
+    cell_len = strlen(cell) + 1;
+    
+    /* Validate inputs to prevent integer overflow and unreasonable sizes */
+    if (ticket_len > 65536) /* Max reasonable Kerberos ticket size */
+        return EINVAL;
+    if (cell_len > 1024) /* Max reasonable cell name length */
+        return EINVAL;
+    
+    /* Calculate total size needed:
+     * sizeof(int32_t) + ticket_len +
+     * sizeof(int32_t) + sizeof(*ct) +
+     * sizeof(int32_t) +
+     * cell_len
+     */
+    total_size = sizeof(int32_t) + ticket_len +
+                 sizeof(int32_t) + sizeof(*ct) +
+                 sizeof(int32_t) +
+                 cell_len;
+    
+    /* Allocate buffer dynamically */
+    buf = malloc(total_size);
+    if (buf == NULL)
+        return ENOMEM;
 
     t = buf;
     /*
@@ -101,7 +128,7 @@ kafs_settoken_rxkad(const char *cell, struct ClearToken *ct,
     /*
      * follow with cell name
      */
-    sizeof_x = strlen(cell) + 1;
+    sizeof_x = cell_len;
     memcpy(t, cell, sizeof_x);
     t += sizeof_x;
 
@@ -113,7 +140,11 @@ kafs_settoken_rxkad(const char *cell, struct ClearToken *ct,
     parms.out = 0;
     parms.out_size = 0;
 
-    return k_pioctl(0, VIOCSETTOK, &parms, 0);
+    ret = k_pioctl(0, VIOCSETTOK, &parms, 0);
+    
+    free(buf);
+    
+    return ret;
 }
 
 void
