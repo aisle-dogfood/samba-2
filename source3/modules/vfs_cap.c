@@ -935,7 +935,24 @@ NTSTATUS vfs_cap_init(TALLOC_CTX *ctx)
 
 /* For CAP functions */
 #define hex_tag ':'
-#define is_hex(s)		((s)[0] == hex_tag)
+
+/* Helper function to validate hex characters */
+static inline bool _is_valid_hex_char(char c)
+{
+	return ((c >= '0') && (c <= '9')) ||
+	       ((c >= 'a') && (c <= 'f')) ||
+	       ((c >= 'A') && (c <= 'F'));
+}
+
+/* Check if string starts with valid CAP sequence ":xx" where xx are hex digits */
+static inline bool is_hex(const char *s)
+{
+	return (s[0] == hex_tag) &&
+	       (s[1] != '\0') &&
+	       (s[2] != '\0') &&
+	       _is_valid_hex_char(s[1]) &&
+	       _is_valid_hex_char(s[2]);
+}
 
 /*******************************************************************
   original code -> ":xx"  - CAP format
@@ -1005,8 +1022,15 @@ static char *capdecode(TALLOC_CTX *ctx, const char *from)
 
 	for (out = to; *from;) {
 		if (is_hex(from)) {
-			(void)hex_byte(&from[1], (uint8_t *)(out++));
-			from += 3;
+			bool ok = hex_byte(&from[1], (uint8_t *)out);
+			if (!ok) {
+				/* Should not happen due to is_hex validation,
+				 * but handle defensively by treating as literal */
+				*out++ = *from++;
+			} else {
+				out++;
+				from += 3;
+			}
 		} else {
 			*out++ = *from++;
 		}
