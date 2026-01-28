@@ -56,6 +56,14 @@
 
 #define ACL_EA_SIZE(n)  (ACL_EA_HEADER_SIZE + ((n) * ACL_EA_ENTRY_SIZE))
 
+/*
+ * Maximum size for POSIX ACL xattrs.
+ * This corresponds to max 8191 ACL entries (Linux kernel limit),
+ * which equals 4 + 8191*8 = 65532 bytes. We use 64KB as a safe upper bound
+ * to prevent unbounded stack allocation from external inputs.
+ */
+#define ACL_EA_MAX_SIZE		65536
+
 static SMB_ACL_T mode_to_smb_acl(mode_t mode, TALLOC_CTX *mem_ctx)
 {
 	struct smb_acl_t *result;
@@ -342,8 +350,11 @@ SMB_ACL_T posixacl_xattr_acl_get_fd(vfs_handle_struct *handle,
 {
 	int ret;
 	int size = ACL_EA_SIZE(20);
-	char *buf = alloca(size);
+	char stack_buf[ACL_EA_SIZE(20)];
+	char *buf = stack_buf;
+	char *heap_buf = NULL;
 	const char *name;
+	SMB_ACL_T result = NULL;
 
 	if (type == SMB_ACL_TYPE_ACCESS) {
 		name = ACL_EA_ACCESS;
@@ -354,32 +365,45 @@ SMB_ACL_T posixacl_xattr_acl_get_fd(vfs_handle_struct *handle,
 		return NULL;
 	}
 
-	if (!buf) {
-		return NULL;
-	}
-
 	ret = SMB_VFS_FGETXATTR(fsp, name, buf, size);
 	if (ret < 0 && errno == ERANGE) {
+		/* Query actual size needed */
 		size = SMB_VFS_FGETXATTR(fsp, name, NULL, 0);
 		if (size > 0) {
-			buf = alloca(size);
-			if (!buf) {
+			/* Enforce maximum size limit to prevent DoS */
+			if (size > ACL_EA_MAX_SIZE) {
+				DBG_ERR("POSIX ACL xattr size %d exceeds maximum %d\n",
+					size, ACL_EA_MAX_SIZE);
+				errno = EINVAL;
 				return NULL;
 			}
+			/* Allocate buffer on heap for large xattrs */
+			heap_buf = talloc_array(mem_ctx, char, size);
+			if (heap_buf == NULL) {
+				errno = ENOMEM;
+				return NULL;
+			}
+			buf = heap_buf;
 			ret = SMB_VFS_FGETXATTR(fsp, name, buf, size);
 		}
 	}
 
 	if (ret > 0) {
-		return posixacl_xattr_to_smb_acl(buf, ret, mem_ctx);
-	}
-	if (ret == 0 || errno == ENOATTR) {
+		result = posixacl_xattr_to_smb_acl(buf, ret, mem_ctx);
+	} else if (ret == 0 || errno == ENOATTR) {
 		SMB_STRUCT_STAT sbuf;
 		ret = SMB_VFS_FSTAT(fsp, &sbuf);
-		if (ret == 0)
-			return mode_to_smb_acl(sbuf.st_ex_mode, mem_ctx);
+		if (ret == 0) {
+			result = mode_to_smb_acl(sbuf.st_ex_mode, mem_ctx);
+		}
 	}
-	return NULL;
+
+	/* Clean up heap buffer if allocated */
+	if (heap_buf != NULL) {
+		TALLOC_FREE(heap_buf);
+	}
+
+	return result;
 }
 
 int posixacl_xattr_acl_set_fd(vfs_handle_struct *handle,
@@ -388,7 +412,9 @@ int posixacl_xattr_acl_set_fd(vfs_handle_struct *handle,
 			      SMB_ACL_T theacl)
 {
 	const char *name = NULL;
-	char *buf;
+	char stack_buf[ACL_EA_SIZE(20)];
+	char *buf = stack_buf;
+	char *heap_buf = NULL;
 	ssize_t size;
 	int ret;
 
@@ -401,19 +427,47 @@ int posixacl_xattr_acl_set_fd(vfs_handle_struct *handle,
 		return -1;
 	}
 
+	/* Calculate required buffer size */
 	size = smb_acl_to_posixacl_xattr(theacl, NULL, 0);
-	buf = alloca(size);
-	if (!buf) {
+	if (size < 0) {
+		errno = -size;
 		return -1;
+	}
+
+	/* Enforce maximum size limit to prevent DoS */
+	if (size > ACL_EA_MAX_SIZE) {
+		DBG_ERR("ACL size %zd exceeds maximum %d\n",
+			size, ACL_EA_MAX_SIZE);
+		errno = EINVAL;
+		return -1;
+	}
+
+	/* Use heap allocation for ACLs larger than stack buffer */
+	if (size > sizeof(stack_buf)) {
+		heap_buf = talloc_array(handle, char, size);
+		if (heap_buf == NULL) {
+			errno = ENOMEM;
+			return -1;
+		}
+		buf = heap_buf;
 	}
 
 	ret = smb_acl_to_posixacl_xattr(theacl, buf, size);
 	if (ret < 0) {
 		errno = -ret;
-		return -1;
+		ret = -1;
+		goto out;
 	}
 
-	return SMB_VFS_FSETXATTR(fsp, name, buf, size, 0);
+	ret = SMB_VFS_FSETXATTR(fsp, name, buf, size, 0);
+
+out:
+	/* Clean up heap buffer if allocated */
+	if (heap_buf != NULL) {
+		TALLOC_FREE(heap_buf);
+	}
+
+	return ret;
 }
 
 int posixacl_xattr_acl_delete_def_fd(vfs_handle_struct *handle,
