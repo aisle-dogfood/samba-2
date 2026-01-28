@@ -139,6 +139,8 @@ time_t heim_ntlm_time_skew = 300;
 	}								\
     } while(/*CONSTCOND*/0)
 
+/* Maximum size for channel bindings to prevent unbounded allocation */
+#define MAX_CHANNEL_BINDINGS_SIZE 8192
 
 static struct units ntlm_flag_units[] = {
 #define ntlm_flag(x) { #x, NTLM_##x }
@@ -609,7 +611,36 @@ heim_ntlm_decode_targetinfo(const struct ntlm_buf *data,
 	case 9:
 	    CHECK(ret_string(in, 1, len, &ti->targetname), 0);
 	    break;
-	case 10:
+	case 10: {
+	    off_t current_pos, total_size;
+	    size_t remaining;
+	    
+	    /* Enforce a reasonable maximum for channel_bindings (8KB) */
+	    if (len > MAX_CHANNEL_BINDINGS_SIZE) {
+		ret = HNTLM_ERR_DECODE;
+		goto out;
+	    }
+	    
+	    /* Check that len bytes are actually available in the buffer */
+	    current_pos = krb5_storage_seek(in, 0, SEEK_CUR);
+	    total_size = krb5_storage_seek(in, 0, SEEK_END);
+	    if (current_pos < 0 || total_size < 0 || current_pos > total_size) {
+		ret = HNTLM_ERR_DECODE;
+		goto out;
+	    }
+	    remaining = (size_t)(total_size - current_pos);
+	    
+	    /* Restore position after seeking to end */
+	    if (krb5_storage_seek(in, current_pos, SEEK_SET) != current_pos) {
+		ret = HNTLM_ERR_DECODE;
+		goto out;
+	    }
+	    
+	    if (len > remaining) {
+		ret = HNTLM_ERR_DECODE;
+		goto out;
+	    }
+	    
 	    ti->channel_bindings.data = malloc(len);
 	    if (ti->channel_bindings.data == NULL) {
 		ret = ENOMEM;
@@ -618,6 +649,7 @@ heim_ntlm_decode_targetinfo(const struct ntlm_buf *data,
 	    ti->channel_bindings.length = len;
 	    CHECK_SIZE(krb5_storage_read(in, ti->channel_bindings.data, len), len);
 	    break;
+	}
 	default:
 	    krb5_storage_seek(in, len, SEEK_CUR);
 	    break;
