@@ -15,6 +15,7 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 import os
+import shlex
 from samba.gp.gpclass import gp_xml_ext, check_safe_path, gp_file_applier
 from tempfile import NamedTemporaryFile
 from samba.common import get_bytes
@@ -75,8 +76,20 @@ class vgp_startup_scripts_ext(gp_xml_ext, gp_file_applier):
                     run_once = listelement.find('run_once') is not None
                     if run_once:
                         def applier_func(script_file, parameters):
-                            Popen(['/bin/sh %s %s' % (script_file, parameters)],
-                                shell=True).wait()
+                            # Build command arguments list safely without using shell
+                            # Execute the script with sh, passing parameters as separate arguments
+                            if parameters:
+                                # Use shlex.split to properly parse quoted arguments
+                                # This safely handles spaces and quotes in parameters
+                                try:
+                                    args = shlex.split(parameters)
+                                except ValueError:
+                                    # If parsing fails, treat as a single argument
+                                    args = [parameters]
+                                cmd = ['/bin/sh', script_file] + args
+                            else:
+                                cmd = ['/bin/sh', script_file]
+                            Popen(cmd, shell=False).wait()
                             # Run once scripts don't create a file to unapply,
                             # so their is nothing to return.
                             return []
@@ -84,8 +97,21 @@ class vgp_startup_scripts_ext(gp_xml_ext, gp_file_applier):
                                    script_file, parameters)
                     else:
                         def applier_func(run_as, script_file, parameters):
-                            entry = '@reboot %s %s %s' % (run_as, script_file,
-                                                          parameters)
+                            # Build cron entry with properly escaped parameters
+                            # The cron daemon will execute this via shell, so we need to
+                            # safely construct the command line
+                            if parameters:
+                                # Parse and re-quote each parameter to prevent injection
+                                try:
+                                    args = shlex.split(parameters)
+                                    # Quote each argument for safe shell execution
+                                    quoted_args = ' '.join(shlex.quote(arg) for arg in args)
+                                    entry = '@reboot %s %s %s' % (run_as, script_file, quoted_args)
+                                except ValueError:
+                                    # If parsing fails, quote the whole parameter string
+                                    entry = '@reboot %s %s %s' % (run_as, script_file, shlex.quote(parameters))
+                            else:
+                                entry = '@reboot %s %s' % (run_as, script_file)
                             with NamedTemporaryFile(prefix='gp_', dir=cdir,
                                                     delete=False) as f:
                                 f.write(intro)
