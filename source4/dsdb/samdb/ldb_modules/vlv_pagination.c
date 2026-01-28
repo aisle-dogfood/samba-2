@@ -252,6 +252,17 @@ static int vlv_value_compare(struct vlv_sort_context *target,
 	}
 
 	el = ldb_msg_find_element(result->msgs[0], target->attr);
+	
+	/*
+	 * Entries missing the sort attribute or having no values
+	 * are treated as greater than any search value, sorting them
+	 * to the end. This matches the behavior in the sort module
+	 * and ensures deterministic ordering.
+	 */
+	if (el == NULL || el->num_values == 0) {
+		return -1;  /* search value < entry (missing attr) */
+	}
+	
 	return target->comparison_fn(target->ldb, ac,
 				     &target->value, &el->values[0]);
 
