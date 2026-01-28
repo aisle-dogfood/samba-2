@@ -49,11 +49,22 @@
 */
 NTSTATUS tdr_push_expand(struct tdr_push *tdr, uint32_t size)
 {
+	uint32_t new_size;
+
 	if (talloc_get_size(tdr->data.data) >= size) {
 		return NT_STATUS_OK;
 	}
 
-	tdr->data.data = talloc_realloc(tdr, tdr->data.data, uint8_t, tdr->data.length + TDR_BASE_MARSHALL_SIZE);
+	/* 
+	 * Allocate at least the requested size to prevent buffer overflow.
+	 * Use incremental growth for efficiency, but always satisfy the minimum requirement.
+	 */
+	new_size = tdr->data.length + TDR_BASE_MARSHALL_SIZE;
+	if (new_size < size) {
+		new_size = size;
+	}
+
+	tdr->data.data = talloc_realloc(tdr, tdr->data.data, uint8_t, new_size);
 
 	if (tdr->data.data == NULL)
 		return NT_STATUS_NO_MEMORY;
