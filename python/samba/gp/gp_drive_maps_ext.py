@@ -16,6 +16,7 @@
 
 import os
 import json
+import shlex
 from samba.gp.gpclass import gp_xml_ext, gp_misc_applier, drop_privileges, \
     expand_pref_variables
 from subprocess import Popen, PIPE
@@ -138,9 +139,9 @@ class gp_drive_maps_user_ext(gp_xml_ext, gp_misc_applier):
                     entry = ''
                     if not run_once:
                         if prop.attrib['action'] in ['C', 'R', 'U']:
-                            entry = '@hourly gio mount {}'.format(uri)
+                            entry = '@hourly gio mount {}'.format(shlex.quote(uri))
                         elif prop.attrib['action'] == 'D':
-                            entry = '@hourly gio mount {} --unmount'.format(uri)
+                            entry = '@hourly gio mount {} --unmount'.format(shlex.quote(uri))
                     self.apply(gpo.name, uri, prop.attrib, run_once, entry)
                 self.clean(gpo.name, keep=attrs)
 
@@ -161,8 +162,8 @@ class gp_drive_maps_user_ext(gp_xml_ext, gp_misc_applier):
                     continue
                 uri = 'smb:{}'.format(prop.attrib['path'].replace('\\', '/'))
                 if prop.attrib['action'] in ['C', 'R', 'U']:
-                    output[prop.attrib['label']] = 'gio mount {}'.format(uri)
+                    output[prop.attrib['label']] = 'gio mount {}'.format(shlex.quote(uri))
                 elif prop.attrib['action'] == 'D':
                     output[prop.attrib['label']] = \
-                        'gio mount {} --unmount'.format(uri)
+                        'gio mount {} --unmount'.format(shlex.quote(uri))
         return output
