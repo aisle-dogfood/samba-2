@@ -315,14 +315,41 @@ _PUBLIC_ WERROR reg_preg_diff_load(int fd,
 		}
 
 		/* Get the data */
-		buf_ptr = buf;
-		if (length < buf_size &&
-		    read(fd, buf_ptr, length) != length) {
-			DEBUG(0, ("Error while reading PReg\n"));
+		if (length > 0x10000) {  /* 64KB sanity limit */
+			DEBUG(0, ("Data length %u exceeds maximum allowed size\n", length));
 			ret = WERR_GEN_FAILURE;
 			goto cleanup;
 		}
-		data = data_blob_talloc(mem_ctx, buf, length);
+		
+		if (length == 0) {
+			/* Handle zero-length data */
+			data = data_blob_talloc(mem_ctx, NULL, 0);
+		} else if (length < buf_size) {
+			/* Use stack buffer for small data */
+			buf_ptr = buf;
+			if (read(fd, buf_ptr, length) != length) {
+				DEBUG(0, ("Error while reading PReg\n"));
+				ret = WERR_GEN_FAILURE;
+				goto cleanup;
+			}
+			data = data_blob_talloc(mem_ctx, buf, length);
+		} else {
+			/* Allocate heap buffer for large data */
+			char *large_buf = talloc_array(mem_ctx, char, length);
+			if (large_buf == NULL) {
+				DEBUG(0, ("Out of memory allocating %u bytes\n", length));
+				ret = WERR_NOT_ENOUGH_MEMORY;
+				goto cleanup;
+			}
+			if (read(fd, large_buf, length) != length) {
+				DEBUG(0, ("Error while reading PReg\n"));
+				talloc_free(large_buf);
+				ret = WERR_GEN_FAILURE;
+				goto cleanup;
+			}
+			data = data_blob_talloc(mem_ctx, large_buf, length);
+			talloc_free(large_buf);
+		}
 
 		/* Check if delimiter is in place (whine if it isn't) */
 		buf_ptr = buf;
