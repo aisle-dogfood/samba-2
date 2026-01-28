@@ -398,6 +398,8 @@ static WERROR dcesrv_srvsvc_NetSessDel(struct dcesrv_call_state *dce_call, TALLO
 static WERROR dcesrv_srvsvc_NetShareAdd(struct dcesrv_call_state *dce_call, TALLOC_CTX *mem_ctx,
 		       struct srvsvc_NetShareAdd *r)
 {
+	SRVSVC_CHECK_ADMIN_ACCESS;
+
 	switch (r->in.level) {
 	case 0:
 	{
@@ -1197,8 +1199,7 @@ static WERROR dcesrv_srvsvc_NetShareSetInfo(struct dcesrv_call_state *dce_call, 
 	struct share_info *info;
 	int count;
 
-	/* TODO: - access check
-	 */
+	SRVSVC_CHECK_ADMIN_ACCESS;
 
 	/* there are no more than 10 options in all struct srvsvc_NetShareInfoXXX */
 	info = talloc_array(mem_ctx, struct share_info, 10);
@@ -2264,6 +2265,8 @@ static WERROR dcesrv_srvsvc_NetShareDel(struct dcesrv_call_state *dce_call, TALL
 {
 	NTSTATUS nterr;
 	struct share_context *sctx;
+
+	SRVSVC_CHECK_ADMIN_ACCESS;
 		
 	nterr = share_get_context(mem_ctx, dce_call->conn->dce_ctx->lp_ctx, &sctx);
 	if (!NT_STATUS_IS_OK(nterr)) {
