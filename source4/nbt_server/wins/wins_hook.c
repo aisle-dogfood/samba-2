@@ -24,6 +24,7 @@
 #include "nbt_server/nbt_server.h"
 #include "nbt_server/wins/winsdb.h"
 #include "system/filesys.h"
+#include "lib/util/util_net.h"
 
 static const char *wins_hook_action_string(enum wins_hook_action action)
 {
@@ -36,12 +37,50 @@ static const char *wins_hook_action_string(enum wins_hook_action action)
 	return "unknown";
 }
 
+/*
+ * Validate NetBIOS name to prevent command injection.
+ * NetBIOS names should be alphanumeric with limited special chars.
+ * We allow: A-Z, a-z, 0-9, hyphen, underscore, period, dollar sign, space
+ * and reject anything else including shell metacharacters.
+ */
+static bool is_valid_netbios_name(const char *name)
+{
+	size_t i, len;
+	
+	if (name == NULL) {
+		return false;
+	}
+	
+	len = strlen(name);
+	
+	/* NetBIOS names are limited to 15 characters (plus type byte) */
+	if (len == 0 || len > 15) {
+		return false;
+	}
+	
+	for (i = 0; i < len; i++) {
+		char c = name[i];
+		/* Allow alphanumeric, space, hyphen, underscore, period, dollar */
+		if (!((c >= 'A' && c <= 'Z') ||
+		      (c >= 'a' && c <= 'z') ||
+		      (c >= '0' && c <= '9') ||
+		      c == '-' || c == '_' || c == '.' || c == '$' || c == ' ')) {
+			return false;
+		}
+	}
+	
+	return true;
+}
+
 void wins_hook(struct winsdb_handle *h, const struct winsdb_record *rec, 
 	       enum wins_hook_action action, const char *wins_hook_script)
 {
 	uint32_t i, length;
 	int child;
-	char *cmd = NULL;
+	char **argv = NULL;
+	uint32_t argc;
+	char *type_str = NULL;
+	char *expire_str = NULL;
 	TALLOC_CTX *tmp_mem = NULL;
 
 	if (!wins_hook_script || !wins_hook_script[0]) return;
@@ -55,21 +94,55 @@ void wins_hook(struct winsdb_handle *h, const struct winsdb_record *rec,
 		action = WINS_HOOK_DELETE;
 	}
 
-	cmd = talloc_asprintf(tmp_mem,
-			      "%s %s %s %02x %ld",
-			      wins_hook_script,
-			      wins_hook_action_string(action),
-			      rec->name->name,
-			      rec->name->type,
-			      (long int) rec->expire_time);
-	if (!cmd) goto failed;
-
-	for (i=0; rec->addresses[i]; i++) {
-		cmd = talloc_asprintf_append_buffer(cmd, " %s", rec->addresses[i]->address);
-		if (!cmd) goto failed;
+	/* Validate the NetBIOS name to prevent command injection */
+	if (!is_valid_netbios_name(rec->name->name)) {
+		DEBUG(0,("WINS hook: invalid NetBIOS name '%s' - rejected for security\n",
+			 rec->name->name));
+		goto failed;
 	}
 
-	DEBUG(10,("call wins hook '%s'\n", cmd));
+	/* Validate all IP addresses */
+	for (i = 0; rec->addresses[i]; i++) {
+		if (!is_ipaddress(rec->addresses[i]->address)) {
+			DEBUG(0,("WINS hook: invalid IP address '%s' - rejected for security\n",
+				 rec->addresses[i]->address));
+			goto failed;
+		}
+	}
+
+	/* Build argument array for direct execution (no shell) */
+	/* argc = script + action + name + type + expire_time + addresses + NULL */
+	argc = 5 + length + 1;
+	argv = talloc_zero_array(tmp_mem, char *, argc);
+	if (!argv) goto failed;
+
+	argv[0] = talloc_strdup(tmp_mem, wins_hook_script);
+	if (!argv[0]) goto failed;
+
+	argv[1] = talloc_strdup(tmp_mem, wins_hook_action_string(action));
+	if (!argv[1]) goto failed;
+
+	argv[2] = talloc_strdup(tmp_mem, rec->name->name);
+	if (!argv[2]) goto failed;
+
+	type_str = talloc_asprintf(tmp_mem, "%02x", rec->name->type);
+	if (!type_str) goto failed;
+	argv[3] = type_str;
+
+	expire_str = talloc_asprintf(tmp_mem, "%ld", (long int) rec->expire_time);
+	if (!expire_str) goto failed;
+	argv[4] = expire_str;
+
+	/* Add addresses */
+	for (i = 0; rec->addresses[i]; i++) {
+		argv[5 + i] = talloc_strdup(tmp_mem, rec->addresses[i]->address);
+		if (!argv[5 + i]) goto failed;
+	}
+
+	argv[5 + length] = NULL;
+
+	DEBUG(10,("call wins hook script '%s' with action '%s' for name '%s'\n",
+		  wins_hook_script, wins_hook_action_string(action), rec->name->name));
 
 	/* signal handling in posix really sucks - doing this in a library
 	   affects the whole app, but what else to do?? */
@@ -81,9 +154,11 @@ void wins_hook(struct winsdb_handle *h, const struct winsdb_record *rec,
 	}
 
 	if (child == 0) {
-/* TODO: close file handles */
-		execl("/bin/sh", "sh", "-c", cmd, NULL);
-		_exit(0);
+		/* TODO: close file handles */
+		/* Execute the script directly without shell to prevent injection */
+		execv(argv[0], argv);
+		/* If execv fails, exit immediately */
+		_exit(127);
 	}
 
 	talloc_free(tmp_mem);
