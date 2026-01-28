@@ -349,22 +349,30 @@ static int widelinks_openat(vfs_handle_struct *handle,
 	struct vfs_open_how how = *_how;
 	struct widelinks_config *config = NULL;
 	int ret;
+	bool need_path_check = false;
 	SMB_VFS_HANDLE_GET_DATA(handle,
 				config,
 				struct widelinks_config,
 				return -1);
 
 	if (config->active && (config->cwd != NULL)) {
-		/*
-		 * Module active, openat after chdir (see note 1b above) and not
-		 * a POSIX open (POSIX sees symlinks), so remove O_NOFOLLOW.
-		 */
-		how.flags = (how.flags & ~O_NOFOLLOW);
+		if (smb_fname->flags & SMB_FILENAME_POSIX_PATH) {
+			/* POSIX sees symlinks - don't modify flags. */
+			need_path_check = false;
+		} else {
+			/*
+			 * Module active, openat after chdir (see note 1b above)
+			 * and not a POSIX open (POSIX sees symlinks),
+			 * so remove O_NOFOLLOW.
+			 */
+			how.flags = (how.flags & ~O_NOFOLLOW);
 #ifdef O_PATH
-		how.flags = (how.flags & ~O_PATH);
+			how.flags = (how.flags & ~O_PATH);
 #endif
-		how.resolve = (how.resolve &
-			       ~(VFS_OPEN_HOW_RESOLVE_NO_SYMLINKS));
+			how.resolve = (how.resolve &
+				       ~(VFS_OPEN_HOW_RESOLVE_NO_SYMLINKS));
+			need_path_check = true;
+		}
 	}
 
 	ret = SMB_VFS_NEXT_OPENAT(handle,
@@ -402,6 +410,95 @@ static int widelinks_openat(vfs_handle_struct *handle,
 		TALLOC_FREE(full_fname);
 		errno = ELOOP;
 	}
+
+	/*
+	 * SECURITY: Path confinement check to prevent directory traversal.
+	 *
+	 * Since we disabled symlink protections (O_NOFOLLOW, etc.) to allow
+	 * widelinks functionality, we must verify that the final resolved
+	 * path (after following any symlinks) remains within the share root.
+	 *
+	 * Without this check, a malicious client could use symlinks to access
+	 * files outside the exported share, leading to unauthorized data access.
+	 *
+	 * This check uses /proc/self/fd to resolve the actual path of the opened
+	 * file descriptor, then verifies it's a subdirectory of connectpath.
+	 */
+	if (need_path_check && ret == 0) {
+		const char *connectpath = handle->conn->connectpath;
+		size_t connectpath_len;
+		char *resolved_path = NULL;
+		char link_target[PATH_MAX + 1];
+		ssize_t link_len;
+		int fd;
+		const char *relative = NULL;
+		bool is_subdir;
+
+		fd = fsp_get_io_fd(fsp);
+		if (fd == -1) {
+			/*
+			 * No file descriptor, can't verify path.
+			 * Fail safe by denying access.
+			 */
+			DBG_ERR("widelinks: no file descriptor for path check\n");
+			SMB_VFS_NEXT_CLOSE(handle, fsp);
+			errno = EACCES;
+			return -1;
+		}
+
+		/*
+		 * Resolve the actual path using /proc/self/fd if available.
+		 */
+		if (sys_have_proc_fds()) {
+			struct sys_proc_fd_path_buf proc_fd_buf;
+			char *proc_fd_path = sys_proc_fd_path(fd, &proc_fd_buf);
+
+			link_len = readlink(proc_fd_path, link_target,
+					    sizeof(link_target) - 1);
+			if (link_len == -1) {
+				int saved_errno = errno;
+				DBG_ERR("widelinks: readlink(%s) failed: %s\n",
+					proc_fd_path, strerror(errno));
+				SMB_VFS_NEXT_CLOSE(handle, fsp);
+				errno = saved_errno;
+				return -1;
+			}
+			link_target[link_len] = '\0';
+			resolved_path = link_target;
+		} else {
+			/*
+			 * Without /proc/self/fd, we cannot reliably determine
+			 * the final path. Fail safe by denying access.
+			 */
+			DBG_ERR("widelinks: /proc/self/fd not available, "
+				"cannot verify path confinement\n");
+			SMB_VFS_NEXT_CLOSE(handle, fsp);
+			errno = EACCES;
+			return -1;
+		}
+
+		/*
+		 * Verify the resolved path is within the share root.
+		 */
+		connectpath_len = strlen(connectpath);
+		is_subdir = subdir_of(connectpath,
+				      connectpath_len,
+				      resolved_path,
+				      &relative);
+
+		if (!is_subdir) {
+			DBG_ERR("widelinks: path traversal attempt detected: "
+				"'%s' escapes share root '%s'\n",
+				resolved_path, connectpath);
+			SMB_VFS_NEXT_CLOSE(handle, fsp);
+			errno = EACCES;
+			return -1;
+		}
+
+		DBG_DEBUG("widelinks: path check passed: '%s' is within '%s'\n",
+			  resolved_path, connectpath);
+	}
+
 	return ret;
 }
 
