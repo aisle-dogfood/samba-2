@@ -21,10 +21,15 @@
 use dbg::{DBG_ERR, DBG_INFO};
 use kanidm_hsm_crypto::AuthValue;
 use ntstatus_gen::*;
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::PathBuf;
 use std::str::FromStr;
 use tokio::fs::File;
 use tokio::io::AsyncReadExt;
+
+#[cfg(unix)]
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 pub fn split_username(
     username: &str,
@@ -50,12 +55,75 @@ pub(crate) async fn hsm_pin_fetch_or_create(
             DBG_ERR!("Failed to create hsm pin: {:?}", e);
             Box::new(NT_STATUS_UNSUCCESSFUL)
         })?;
-        std::fs::write(hsm_pin_path, auth_value.clone()).map_err(|e| {
+
+        // Ensure parent directory has secure permissions (0700)
+        let pin_path = PathBuf::from_str(hsm_pin_path).map_err(|e| {
+            DBG_ERR!("Failed to parse hsm pin path: {:?}", e);
+            Box::new(NT_STATUS_UNSUCCESSFUL)
+        })?;
+        if let Some(parent_dir) = pin_path.parent() {
+            if parent_dir.exists() {
+                #[cfg(unix)]
+                {
+                    let metadata = std::fs::metadata(parent_dir).map_err(|e| {
+                        DBG_ERR!("Failed to get parent directory metadata: {:?}", e);
+                        Box::new(NT_STATUS_UNSUCCESSFUL)
+                    })?;
+                    let current_perms = metadata.permissions();
+                    let mode = current_perms.mode();
+                    // Check if directory permissions are too permissive (not 0700)
+                    if (mode & 0o777) != 0o700 {
+                        DBG_INFO!("Setting secure permissions (0700) on HSM PIN directory");
+                        std::fs::set_permissions(
+                            parent_dir,
+                            std::fs::Permissions::from_mode(0o700),
+                        )
+                        .map_err(|e| {
+                            DBG_ERR!("Failed to set parent directory permissions: {:?}", e);
+                            Box::new(NT_STATUS_UNSUCCESSFUL)
+                        })?;
+                    }
+                }
+            }
+        }
+
+        // Create the file with secure permissions (0600) before writing
+        #[cfg(unix)]
+        let mut file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600) // Owner read/write only
+            .open(hsm_pin_path)
+            .map_err(|e| {
+                DBG_ERR!("Failed to create hsm pin file: {:?}", e);
+                Box::new(NT_STATUS_UNSUCCESSFUL)
+            })?;
+
+        #[cfg(not(unix))]
+        let mut file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(hsm_pin_path)
+            .map_err(|e| {
+                DBG_ERR!("Failed to create hsm pin file: {:?}", e);
+                Box::new(NT_STATUS_UNSUCCESSFUL)
+            })?;
+
+        // Write the auth value
+        file.write_all(auth_value.as_ref()).map_err(|e| {
             DBG_ERR!("Failed to write hsm pin: {:?}", e);
             Box::new(NT_STATUS_UNSUCCESSFUL)
         })?;
 
-        DBG_INFO!("Generated new HSM pin");
+        // Ensure data is written to disk
+        file.sync_all().map_err(|e| {
+            DBG_ERR!("Failed to sync hsm pin file: {:?}", e);
+            Box::new(NT_STATUS_UNSUCCESSFUL)
+        })?;
+
+        DBG_INFO!("Generated new HSM pin with secure permissions");
         auth_value
     } else {
         let mut file = File::open(hsm_pin_path).await.map_err(|e| {
