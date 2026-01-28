@@ -48,7 +48,11 @@ getcwd(char *path, size_t size)
     char xxx[MaxPathLen];
     char *ret;
     ret = getwd(xxx);
-    if(ret)
-	strlcpy(path, xxx, size);
-    return ret;
+    if (!ret)
+	return NULL;
+    if (strlcpy(path, xxx, size) >= size) {
+	errno = ERANGE;
+	return NULL;
+    }
+    return path;
 }
