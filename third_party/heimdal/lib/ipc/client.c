@@ -105,8 +105,24 @@ mach_ipc(void *ctx,
     mach_msg_type_number_t replyout_length;
     int ret, errorcode, retries = 0;
 
-    memcpy(requestin, request->data, request->length);
-    requestin_length = request->length;
+    /* Bounds check: use in-band buffer only if request fits */
+    if (request->length <= sizeof(requestin)) {
+	memcpy(requestin, request->data, request->length);
+	requestin_length = request->length;
+    } else {
+	/* Request too large for in-band; use out-of-band buffer */
+	kern_return_t kr;
+	vm_address_t data;
+	
+	kr = vm_allocate(mach_task_self(), &data, request->length, VM_FLAGS_ANYWHERE);
+	if (kr != KERN_SUCCESS)
+	    return ENOMEM;
+	
+	memcpy((void *)data, request->data, request->length);
+	requestout = (heim_ipc_message_outband_t)data;
+	requestout_length = request->length;
+	requestin_length = 0;
+    }
 
     while (retries < 2) {
 	__block mach_port_t sport;
@@ -123,8 +139,11 @@ mach_ipc(void *ctx,
 	    mach_port_t nport;
 	    /* race other threads to get a new port */
 	    ret = bootstrap_look_up(bootstrap_port, ipc->name, &nport);
-	    if (ret)
+	    if (ret) {
+		if (requestout_length)
+		    vm_deallocate(mach_task_self(), (vm_address_t)requestout, requestout_length);
 		return ret;
+	    }
 	    dispatch_sync(syncq, ^{
 		    /* check if we lost the race to lookup the port */
 		    if (sport != ipc->server) {
@@ -136,12 +155,21 @@ mach_ipc(void *ctx,
 		});
 	    retries++;
 	} else if (ret) {
+	    if (requestout_length)
+		vm_deallocate(mach_task_self(), (vm_address_t)requestout, requestout_length);
 	    return ret;
 	} else
 	    break;
     }
-    if (retries >= 2)
+    if (retries >= 2) {
+	if (requestout_length)
+	    vm_deallocate(mach_task_self(), (vm_address_t)requestout, requestout_length);
 	return EINVAL;
+    }
+
+    /* Clean up request out-of-band buffer if allocated */
+    if (requestout_length)
+	vm_deallocate(mach_task_self(), (vm_address_t)requestout, requestout_length);
 
     if (errorcode) {
 	if (replyout_length)
@@ -265,8 +293,25 @@ mach_async(void *ctx, const heim_idata *request, void *userctx,
 
     /* ok, send the message */
 
-    memcpy(requestin, request->data, request->length);
-    requestin_length = request->length;
+    /* Bounds check: use in-band buffer only if request fits */
+    if (request->length <= sizeof(requestin)) {
+	memcpy(requestin, request->data, request->length);
+	requestin_length = request->length;
+    } else {
+	/* Request too large for in-band; use out-of-band buffer */
+	vm_address_t data;
+	
+	kr = vm_allocate(mach_task_self(), &data, request->length, VM_FLAGS_ANYWHERE);
+	if (kr != KERN_SUCCESS) {
+	    dispatch_source_cancel(c->source);
+	    return ENOMEM;
+	}
+	
+	memcpy((void *)data, request->data, request->length);
+	requestout = (heim_ipc_message_outband_t)data;
+	requestout_length = request->length;
+	requestin_length = 0;
+    }
 
     while (retries < 2) {
 	__block mach_port_t sport;
@@ -279,6 +324,8 @@ mach_async(void *ctx, const heim_idata *request, void *userctx,
 	if (ret == MACH_SEND_INVALID_DEST) {
 	    ret = bootstrap_look_up(bootstrap_port, ipc->name, &sport);
 	    if (ret) {
+		if (requestout_length)
+		    vm_deallocate(mach_task_self(), (vm_address_t)requestout, requestout_length);
 		dispatch_source_cancel(c->source);
 		return ret;
 	    }
@@ -286,15 +333,23 @@ mach_async(void *ctx, const heim_idata *request, void *userctx,
 	    ipc->server = sport;
 	    retries++;
 	} else if (ret) {
+	    if (requestout_length)
+		vm_deallocate(mach_task_self(), (vm_address_t)requestout, requestout_length);
 	    dispatch_source_cancel(c->source);
 	    return ret;
 	} else
 	    break;
     }
     if (retries >= 2) {
+	if (requestout_length)
+	    vm_deallocate(mach_task_self(), (vm_address_t)requestout, requestout_length);
 	dispatch_source_cancel(c->source);
 	return EINVAL;
     }
+
+    /* Clean up request out-of-band buffer if allocated */
+    if (requestout_length)
+	vm_deallocate(mach_task_self(), (vm_address_t)requestout, requestout_length);
 
     return 0;
 }
