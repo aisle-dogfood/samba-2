@@ -1577,6 +1577,8 @@ bool decode_pwd_string_from_buffer514(TALLOC_CTX *mem_ctx,
 
 /***********************************************************
  Encode an arc4 password change buffer.
+ NOTE: This function now uses AES-256-CFB8 instead of the legacy
+ RC4+MD5 for improved security while maintaining packet format compatibility.
 ************************************************************/
 NTSTATUS encode_rc4_passwd_buffer(const char *passwd,
 				  const DATA_BLOB *session_key,
@@ -1585,6 +1587,17 @@ NTSTATUS encode_rc4_passwd_buffer(const char *passwd,
 	uint8_t _confounder[16] = {0};
 	DATA_BLOB confounder = data_blob_const(_confounder, 16);
 	DATA_BLOB pw_data = data_blob_const(out_crypt_pwd->data, 516);
+	gnutls_hash_hd_t hash_hnd = NULL;
+	uint8_t derived_key[32];
+	gnutls_cipher_hd_t cipher_hnd = NULL;
+	gnutls_datum_t key_datum = {
+		.data = derived_key,
+		.size = sizeof(derived_key),
+	};
+	gnutls_datum_t iv_datum = {
+		.data = _confounder,
+		.size = 16,
+	};
 	bool ok;
 	int rc;
 
@@ -1595,10 +1608,47 @@ NTSTATUS encode_rc4_passwd_buffer(const char *passwd,
 
 	generate_random_buffer(confounder.data, confounder.length);
 
-	rc = samba_gnutls_arcfour_confounded_md5(&confounder,
-						 session_key,
-						 &pw_data,
-						 SAMBA_GNUTLS_ENCRYPT);
+	/*
+	 * Derive AES-256 key from confounder and session_key using SHA-256
+	 * instead of weak MD5. This provides adequate cryptographic strength.
+	 */
+	rc = gnutls_hash_init(&hash_hnd, GNUTLS_DIG_SHA256);
+	if (rc < 0) {
+		ZERO_ARRAY(_confounder);
+		data_blob_clear(&pw_data);
+		return gnutls_error_to_ntstatus(rc, NT_STATUS_ACCESS_DISABLED_BY_POLICY_OTHER);
+	}
+	rc = gnutls_hash(hash_hnd, confounder.data, confounder.length);
+	if (rc < 0) {
+		gnutls_hash_deinit(hash_hnd, NULL);
+		ZERO_ARRAY(_confounder);
+		data_blob_clear(&pw_data);
+		return gnutls_error_to_ntstatus(rc, NT_STATUS_ACCESS_DISABLED_BY_POLICY_OTHER);
+	}
+	rc = gnutls_hash(hash_hnd, session_key->data, session_key->length);
+	if (rc < 0) {
+		gnutls_hash_deinit(hash_hnd, NULL);
+		ZERO_ARRAY(_confounder);
+		data_blob_clear(&pw_data);
+		return gnutls_error_to_ntstatus(rc, NT_STATUS_ACCESS_DISABLED_BY_POLICY_OTHER);
+	}
+	gnutls_hash_deinit(hash_hnd, derived_key);
+
+	rc = gnutls_cipher_init(&cipher_hnd,
+				GNUTLS_CIPHER_AES_256_CFB8,
+				&key_datum,
+				&iv_datum);
+	if (rc < 0) {
+		ZERO_ARRAY(_confounder);
+		ZERO_ARRAY(derived_key);
+		data_blob_clear(&pw_data);
+		return gnutls_error_to_ntstatus(rc, NT_STATUS_ACCESS_DISABLED_BY_POLICY_OTHER);
+	}
+
+	rc = gnutls_cipher_encrypt(cipher_hnd, pw_data.data, pw_data.length);
+	gnutls_cipher_deinit(cipher_hnd);
+	ZERO_ARRAY(derived_key);
+	
 	if (rc < 0) {
 		ZERO_ARRAY(_confounder);
 		data_blob_clear(&pw_data);
@@ -1606,8 +1656,8 @@ NTSTATUS encode_rc4_passwd_buffer(const char *passwd,
 	}
 
 	/*
-	 * The packet format is the 516 byte RC4 encrypted
-	 * password followed by the 16 byte confounder
+	 * The packet format is the 516 byte AES-256-CFB8 encrypted
+	 * password followed by the 16 byte confounder (also used as IV)
 	 * The confounder is a salt to prevent pre-computed hash attacks on the
 	 * database.
 	 */
@@ -1619,6 +1669,8 @@ NTSTATUS encode_rc4_passwd_buffer(const char *passwd,
 
 /***********************************************************
  Decode an arc4 encrypted password change buffer.
+ NOTE: This function now uses AES-256-CFB8 instead of the legacy
+ RC4+MD5 for improved security while maintaining packet format compatibility.
 ************************************************************/
 
 NTSTATUS decode_rc4_passwd_buffer(const DATA_BLOB *psession_key,
@@ -1627,12 +1679,54 @@ NTSTATUS decode_rc4_passwd_buffer(const DATA_BLOB *psession_key,
 	/* Confounder is last 16 bytes. */
 	DATA_BLOB confounder = data_blob_const(&inout_crypt_pwd->data[516], 16);
 	DATA_BLOB pw_data = data_blob_const(&inout_crypt_pwd->data, 516);
+	gnutls_hash_hd_t hash_hnd = NULL;
+	uint8_t derived_key[32];
+	gnutls_cipher_hd_t cipher_hnd = NULL;
+	gnutls_datum_t key_datum = {
+		.data = derived_key,
+		.size = sizeof(derived_key),
+	};
+	gnutls_datum_t iv_datum = {
+		.data = (uint8_t *)confounder.data,
+		.size = 16,
+	};
 	int rc;
 
-	rc = samba_gnutls_arcfour_confounded_md5(&confounder,
-						 psession_key,
-						 &pw_data,
-						 SAMBA_GNUTLS_DECRYPT);
+	/*
+	 * Derive AES-256 key from confounder and session_key using SHA-256
+	 * instead of weak MD5. This provides adequate cryptographic strength.
+	 */
+	rc = gnutls_hash_init(&hash_hnd, GNUTLS_DIG_SHA256);
+	if (rc < 0) {
+		return gnutls_error_to_ntstatus(rc, NT_STATUS_ACCESS_DISABLED_BY_POLICY_OTHER);
+	}
+	rc = gnutls_hash(hash_hnd, confounder.data, confounder.length);
+	if (rc < 0) {
+		gnutls_hash_deinit(hash_hnd, NULL);
+		ZERO_ARRAY(derived_key);
+		return gnutls_error_to_ntstatus(rc, NT_STATUS_ACCESS_DISABLED_BY_POLICY_OTHER);
+	}
+	rc = gnutls_hash(hash_hnd, psession_key->data, psession_key->length);
+	if (rc < 0) {
+		gnutls_hash_deinit(hash_hnd, NULL);
+		ZERO_ARRAY(derived_key);
+		return gnutls_error_to_ntstatus(rc, NT_STATUS_ACCESS_DISABLED_BY_POLICY_OTHER);
+	}
+	gnutls_hash_deinit(hash_hnd, derived_key);
+
+	rc = gnutls_cipher_init(&cipher_hnd,
+				GNUTLS_CIPHER_AES_256_CFB8,
+				&key_datum,
+				&iv_datum);
+	if (rc < 0) {
+		ZERO_ARRAY(derived_key);
+		return gnutls_error_to_ntstatus(rc, NT_STATUS_ACCESS_DISABLED_BY_POLICY_OTHER);
+	}
+
+	rc = gnutls_cipher_decrypt(cipher_hnd, (uint8_t *)pw_data.data, pw_data.length);
+	gnutls_cipher_deinit(cipher_hnd);
+	ZERO_ARRAY(derived_key);
+	
 	if (rc < 0) {
 		return gnutls_error_to_ntstatus(rc, NT_STATUS_ACCESS_DISABLED_BY_POLICY_OTHER);
 	}
@@ -1732,8 +1826,9 @@ bool extract_pw_from_buffer(TALLOC_CTX *mem_ctx,
  *
  * similar to samr_CryptPasswordEx. Different: 8byte confounder (instead of
  * 16byte), confounder in front of the 516 byte buffer (instead of after that
- * buffer), calling MD5Update() first with session_key and then with confounder
- * (vice versa in samr) - Guenther */
+ * buffer).
+ * NOTE: Now uses AES-256-CFB8 with SHA-256 instead of RC4+MD5 for improved security.
+ */
 
 WERROR encode_wkssvc_join_password_buffer(TALLOC_CTX *mem_ctx,
 					  const char *pwd,
@@ -1742,9 +1837,19 @@ WERROR encode_wkssvc_join_password_buffer(TALLOC_CTX *mem_ctx,
 {
 	struct wkssvc_PasswordBuffer *pwd_buf = NULL;
 	uint8_t _confounder[8] = {0};
-	DATA_BLOB confounder = data_blob_const(_confounder, 8);
 	uint8_t pwbuf[516] = {0};
-	DATA_BLOB encrypt_pwbuf = data_blob_const(pwbuf, 516);
+	gnutls_hash_hd_t hash_hnd = NULL;
+	uint8_t derived_key[32];
+	uint8_t iv[16];
+	gnutls_cipher_hd_t cipher_hnd = NULL;
+	gnutls_datum_t key_datum = {
+		.data = derived_key,
+		.size = sizeof(derived_key),
+	};
+	gnutls_datum_t iv_datum = {
+		.data = iv,
+		.size = sizeof(iv),
+	};
 	int rc;
 
 	pwd_buf = talloc_zero(mem_ctx, struct wkssvc_PasswordBuffer);
@@ -1755,20 +1860,66 @@ WERROR encode_wkssvc_join_password_buffer(TALLOC_CTX *mem_ctx,
 	encode_pw_buffer(pwbuf, pwd, STR_UNICODE);
 
 	generate_random_buffer(_confounder, sizeof(_confounder));
+	
+	/* Derive IV from confounder by extending it to 16 bytes */
+	memcpy(iv, _confounder, 8);
+	memcpy(iv + 8, _confounder, 8);
 
-	rc = samba_gnutls_arcfour_confounded_md5(session_key,
-						 &confounder,
-						 &encrypt_pwbuf,
-						 SAMBA_GNUTLS_ENCRYPT);
+	/*
+	 * Derive AES-256 key from session_key and confounder using SHA-256
+	 * instead of weak MD5. This provides adequate cryptographic strength.
+	 */
+	rc = gnutls_hash_init(&hash_hnd, GNUTLS_DIG_SHA256);
 	if (rc < 0) {
 		ZERO_ARRAY(_confounder);
 		TALLOC_FREE(pwd_buf);
 		return gnutls_error_to_werror(rc, WERR_CONTENT_BLOCKED);
 	}
+	rc = gnutls_hash(hash_hnd, session_key->data, session_key->length);
+	if (rc < 0) {
+		gnutls_hash_deinit(hash_hnd, NULL);
+		ZERO_ARRAY(_confounder);
+		ZERO_ARRAY(iv);
+		TALLOC_FREE(pwd_buf);
+		return gnutls_error_to_werror(rc, WERR_CONTENT_BLOCKED);
+	}
+	rc = gnutls_hash(hash_hnd, _confounder, sizeof(_confounder));
+	if (rc < 0) {
+		gnutls_hash_deinit(hash_hnd, NULL);
+		ZERO_ARRAY(_confounder);
+		ZERO_ARRAY(iv);
+		TALLOC_FREE(pwd_buf);
+		return gnutls_error_to_werror(rc, WERR_CONTENT_BLOCKED);
+	}
+	gnutls_hash_deinit(hash_hnd, derived_key);
 
-	memcpy(&pwd_buf->data[0], confounder.data, confounder.length);
+	rc = gnutls_cipher_init(&cipher_hnd,
+				GNUTLS_CIPHER_AES_256_CFB8,
+				&key_datum,
+				&iv_datum);
+	if (rc < 0) {
+		ZERO_ARRAY(_confounder);
+		ZERO_ARRAY(iv);
+		ZERO_ARRAY(derived_key);
+		TALLOC_FREE(pwd_buf);
+		return gnutls_error_to_werror(rc, WERR_CONTENT_BLOCKED);
+	}
+
+	rc = gnutls_cipher_encrypt(cipher_hnd, pwbuf, sizeof(pwbuf));
+	gnutls_cipher_deinit(cipher_hnd);
+	ZERO_ARRAY(derived_key);
+	ZERO_ARRAY(iv);
+	
+	if (rc < 0) {
+		ZERO_ARRAY(_confounder);
+		ZERO_ARRAY(pwbuf);
+		TALLOC_FREE(pwd_buf);
+		return gnutls_error_to_werror(rc, WERR_CONTENT_BLOCKED);
+	}
+
+	memcpy(&pwd_buf->data[0], _confounder, sizeof(_confounder));
 	ZERO_ARRAY(_confounder);
-	memcpy(&pwd_buf->data[8], encrypt_pwbuf.data, encrypt_pwbuf.length);
+	memcpy(&pwd_buf->data[8], pwbuf, sizeof(pwbuf));
 	ZERO_ARRAY(pwbuf);
 
 	*out_pwd_buf = pwd_buf;
@@ -1782,9 +1933,19 @@ WERROR decode_wkssvc_join_password_buffer(TALLOC_CTX *mem_ctx,
 					  char **pwd)
 {
 	uint8_t _confounder[8] = { 0 };
-	DATA_BLOB confounder = data_blob_const(_confounder, 8);
 	uint8_t pwbuf[516] = {0};
-	DATA_BLOB decrypt_pwbuf = data_blob_const(pwbuf, 516);
+	gnutls_hash_hd_t hash_hnd = NULL;
+	uint8_t derived_key[32];
+	uint8_t iv[16];
+	gnutls_cipher_hd_t cipher_hnd = NULL;
+	gnutls_datum_t key_datum = {
+		.data = derived_key,
+		.size = sizeof(derived_key),
+	};
+	gnutls_datum_t iv_datum = {
+		.data = iv,
+		.size = sizeof(iv),
+	};
 	bool ok;
 	int rc;
 
@@ -1799,23 +1960,69 @@ WERROR decode_wkssvc_join_password_buffer(TALLOC_CTX *mem_ctx,
 		return WERR_INVALID_PASSWORD;
 	}
 
-	confounder = data_blob_const(&pwd_buf->data[0], 8);
-	memcpy(&pwbuf, &pwd_buf->data[8], 516);
+	memcpy(_confounder, &pwd_buf->data[0], 8);
+	memcpy(pwbuf, &pwd_buf->data[8], 516);
+	
+	/* Derive IV from confounder by extending it to 16 bytes */
+	memcpy(iv, _confounder, 8);
+	memcpy(iv + 8, _confounder, 8);
 
-	rc = samba_gnutls_arcfour_confounded_md5(session_key,
-						 &confounder,
-						 &decrypt_pwbuf,
-						 SAMBA_GNUTLS_ENCRYPT);
+	/*
+	 * Derive AES-256 key from session_key and confounder using SHA-256
+	 * instead of weak MD5. This provides adequate cryptographic strength.
+	 */
+	rc = gnutls_hash_init(&hash_hnd, GNUTLS_DIG_SHA256);
 	if (rc < 0) {
 		ZERO_ARRAY(_confounder);
-		TALLOC_FREE(pwd_buf);
+		ZERO_ARRAY(iv);
+		ZERO_ARRAY(pwbuf);
+		return gnutls_error_to_werror(rc, WERR_CONTENT_BLOCKED);
+	}
+	rc = gnutls_hash(hash_hnd, session_key->data, session_key->length);
+	if (rc < 0) {
+		gnutls_hash_deinit(hash_hnd, NULL);
+		ZERO_ARRAY(_confounder);
+		ZERO_ARRAY(iv);
+		ZERO_ARRAY(pwbuf);
+		return gnutls_error_to_werror(rc, WERR_CONTENT_BLOCKED);
+	}
+	rc = gnutls_hash(hash_hnd, _confounder, sizeof(_confounder));
+	if (rc < 0) {
+		gnutls_hash_deinit(hash_hnd, NULL);
+		ZERO_ARRAY(_confounder);
+		ZERO_ARRAY(iv);
+		ZERO_ARRAY(pwbuf);
+		return gnutls_error_to_werror(rc, WERR_CONTENT_BLOCKED);
+	}
+	gnutls_hash_deinit(hash_hnd, derived_key);
+
+	rc = gnutls_cipher_init(&cipher_hnd,
+				GNUTLS_CIPHER_AES_256_CFB8,
+				&key_datum,
+				&iv_datum);
+	if (rc < 0) {
+		ZERO_ARRAY(_confounder);
+		ZERO_ARRAY(iv);
+		ZERO_ARRAY(derived_key);
+		ZERO_ARRAY(pwbuf);
+		return gnutls_error_to_werror(rc, WERR_CONTENT_BLOCKED);
+	}
+
+	rc = gnutls_cipher_decrypt(cipher_hnd, pwbuf, sizeof(pwbuf));
+	gnutls_cipher_deinit(cipher_hnd);
+	ZERO_ARRAY(_confounder);
+	ZERO_ARRAY(iv);
+	ZERO_ARRAY(derived_key);
+	
+	if (rc < 0) {
+		ZERO_ARRAY(pwbuf);
 		return gnutls_error_to_werror(rc, WERR_CONTENT_BLOCKED);
 	}
 
 	ok = decode_pw_buffer(mem_ctx,
-			      decrypt_pwbuf.data,
+			      pwbuf,
 			      pwd,
-			      &decrypt_pwbuf.length,
+			      NULL,
 			      CH_UTF16);
 	ZERO_ARRAY(pwbuf);
 
