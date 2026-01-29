@@ -41,7 +41,7 @@ static char *netbiosname;
 static void save_file(const char *fname, void *ppacket, size_t length)
 {
 	int fd;
-	fd = open(fname, O_WRONLY|O_CREAT|O_TRUNC, 0644);
+	fd = open(fname, O_WRONLY|O_CREAT|O_TRUNC, 0600);
 	if (fd == -1) {
 		perror(fname);
 		return;
