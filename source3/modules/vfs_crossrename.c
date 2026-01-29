@@ -92,10 +92,22 @@ static NTSTATUS copy_reg(vfs_handle_struct *handle,
 
 	ifd = openat(fsp_get_pathref_fd(srcfsp),
 		     source->base_name,
-		     O_RDONLY,
+		     O_RDONLY | O_NOFOLLOW,
 		     0);
 	if (ifd < 0) {
 		status = map_nt_error_from_unix(errno);
+		goto out;
+	}
+
+	/* Verify that the opened file is still a regular file to close TOCTOU window */
+	struct stat st;
+	ret = fstat(ifd, &st);
+	if (ret == -1) {
+		status = map_nt_error_from_unix(errno);
+		goto out;
+	}
+	if (!S_ISREG(st.st_mode)) {
+		status = NT_STATUS_OBJECT_PATH_NOT_FOUND;
 		goto out;
 	}
 
