@@ -405,8 +405,17 @@ static uint32_t _reg_perfcount_get_numinst(int objInd, TDB_CONTEXT *names)
 	if(data.dptr == NULL)
 		return (uint32_t)PERF_NO_INSTANCES;
 
+	/* Bounds check to prevent buffer overflow */
+	if(data.dsize >= PERFCOUNT_MAX_LEN)
+	{
+		DEBUG(3, ("_reg_perfcount_get_numinst: Data too large [%zu] for object [%d].\n", 
+			  data.dsize, objInd));
+		SAFE_FREE(data.dptr);
+		return (uint32_t)PERF_NO_INSTANCES;
+	}
 	memset(buf, 0, PERFCOUNT_MAX_LEN);
 	memcpy(buf, data.dptr, data.dsize);
+	buf[PERFCOUNT_MAX_LEN-1] = '\0';
 	SAFE_FREE(data.dptr);
 	return (uint32_t)atoi(buf);
 }
@@ -553,8 +562,17 @@ static bool _reg_perfcount_get_counter_info(struct PERF_DATA_BLOCK *block,
 		DEBUG(3, ("_reg_perfcount_get_counter_info: No type data for counter [%d].\n", CounterIndex));
 		return False;
 	}
+	/* Bounds check to prevent buffer overflow */
+	if(data.dsize >= PERFCOUNT_MAX_LEN)
+	{
+		DEBUG(3, ("_reg_perfcount_get_counter_info: Counter type data too large [%zu] for counter [%d].\n", 
+			  data.dsize, CounterIndex));
+		SAFE_FREE(data.dptr);
+		return False;
+	}
 	memset(buf, 0, PERFCOUNT_MAX_LEN);
 	memcpy(buf, data.dptr, data.dsize);
+	buf[PERFCOUNT_MAX_LEN-1] = '\0';
 	obj->counters[obj->NumCounters].CounterType = atoi(buf);
 	DEBUG(10, ("_reg_perfcount_get_counter_info: Got type [%d] for counter [%d].\n",
 		   obj->counters[obj->NumCounters].CounterType, CounterIndex));
@@ -574,8 +592,17 @@ static bool _reg_perfcount_get_counter_info(struct PERF_DATA_BLOCK *block,
 	if(counter_size == PERF_SIZE_DWORD)
 	{
 		dsize = sizeof(data32);
+		/* Bounds check to prevent buffer overflow */
+		if(data.dsize >= PERFCOUNT_MAX_LEN)
+		{
+			DEBUG(3, ("_reg_perfcount_get_counter_info: Counter data too large [%zu] for counter [%d].\n", 
+				  data.dsize, CounterIndex));
+			SAFE_FREE(data.dptr);
+			return False;
+		}
 		memset(buf, 0, PERFCOUNT_MAX_LEN);
 		memcpy(buf, data.dptr, data.dsize);
+		buf[PERFCOUNT_MAX_LEN-1] = '\0';
 		data32 = strtol(buf, NULL, 0);
 		if((obj->counters[obj->NumCounters].CounterType & 0x00000F00) == PERF_TYPE_NUMBER)
 			obj->counters[obj->NumCounters].DefaultScale = _reg_perfcount_compute_scale((int64_t)data32);
@@ -587,8 +614,17 @@ static bool _reg_perfcount_get_counter_info(struct PERF_DATA_BLOCK *block,
 	else if(counter_size == PERF_SIZE_LARGE)
 	{
 		dsize = sizeof(data64);
+		/* Bounds check to prevent buffer overflow */
+		if(data.dsize >= PERFCOUNT_MAX_LEN)
+		{
+			DEBUG(3, ("_reg_perfcount_get_counter_info: Counter data too large [%zu] for counter [%d].\n", 
+				  data.dsize, CounterIndex));
+			SAFE_FREE(data.dptr);
+			return False;
+		}
 		memset(buf, 0, PERFCOUNT_MAX_LEN);
 		memcpy(buf, data.dptr, data.dsize);
+		buf[PERFCOUNT_MAX_LEN-1] = '\0';
 		data64 = atof(buf);
 		if((obj->counters[obj->NumCounters].CounterType & 0x00000F00) == PERF_TYPE_NUMBER)
 			obj->counters[obj->NumCounters].DefaultScale = _reg_perfcount_compute_scale(data64);
@@ -600,8 +636,17 @@ static bool _reg_perfcount_get_counter_info(struct PERF_DATA_BLOCK *block,
 	else /* PERF_SIZE_VARIABLE_LEN */
 	{
 		dsize = data.dsize;
+		/* Bounds check to prevent buffer overflow */
+		if(data.dsize >= PERFCOUNT_MAX_LEN)
+		{
+			DEBUG(3, ("_reg_perfcount_get_counter_info: Counter data too large [%zu] for counter [%d].\n", 
+				  data.dsize, CounterIndex));
+			SAFE_FREE(data.dptr);
+			return False;
+		}
 		memset(buf, 0, PERFCOUNT_MAX_LEN);
 		memcpy(buf, data.dptr, data.dsize);
+		buf[PERFCOUNT_MAX_LEN-1] = '\0';
 	}
 	SAFE_FREE(data.dptr);
 
@@ -671,8 +716,16 @@ static bool _reg_perfcount_add_counter(struct PERF_DATA_BLOCK *block,
 	char buf[PERFCOUNT_MAX_LEN];
 
 	obj = NULL;
+	/* Bounds check to prevent buffer overflow */
+	if(data.dsize >= PERFCOUNT_MAX_LEN)
+	{
+		DEBUG(3, ("_reg_perfcount_add_counter: Counter data too large [%zu] for counter [%d].\n", 
+			  data.dsize, num));
+		return False;
+	}
 	memset(buf, 0, PERFCOUNT_MAX_LEN);
 	memcpy(buf, data.dptr, data.dsize);
+	buf[PERFCOUNT_MAX_LEN-1] = '\0';
 	begin = strchr(buf, '[');
 	end = strchr(buf, ']');
 	if(begin == NULL || end == NULL)
@@ -896,8 +949,18 @@ static bool _reg_perfcount_get_64(uint64_t *retval,
 		return False;
 	}
 
+	/* Bounds check to prevent buffer overflow */
+	if(data.dsize >= PERFCOUNT_MAX_LEN)
+	{
+		DEBUG(3,("_reg_perfcount_get_64: Data too large [%zu] for key [%s].\n", 
+			 data.dsize, key.dptr));
+		SAFE_FREE(data.dptr);
+		return False;
+	}
+
 	memset(buf, 0, PERFCOUNT_MAX_LEN);
 	memcpy(buf, data.dptr, data.dsize);
+	buf[PERFCOUNT_MAX_LEN-1] = '\0';
 	SAFE_FREE(data.dptr);
 
 	*retval = atof(buf);
