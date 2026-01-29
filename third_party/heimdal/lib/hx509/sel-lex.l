@@ -98,6 +98,10 @@ handle_string(void)
     int quote = 0;
     while((c = input()) != EOF){
 	if(quote) {
+	    if(i >= (int)sizeof(x) - 2) {
+		_hx509_sel_yyerror("string too long");
+		break;
+	    }
 	    x[i++] = '\\';
 	    x[i++] = c;
 	    quote = 0;
@@ -114,6 +118,10 @@ handle_string(void)
 	}
 	if(c == '\"')
 	    break;
+	if(i >= (int)sizeof(x) - 1) {
+	    _hx509_sel_yyerror("string too long");
+	    break;
+	}
 	x[i++] = c;
     }
     x[i] = '\0';
