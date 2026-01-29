@@ -173,16 +173,31 @@ static void proxy_convert_blob(TALLOC_CTX *mem_ctx, struct ldb_val *v,
 {
 	size_t len1, len2, len3;
 	uint8_t *olddata = v->data;
-	char *p = strcasestr((char *)v->data, oldstr);
+	char *p;
+	char *null_terminated;
 
-	len1 = (p - (char *)v->data);
+	/* Ensure data is NUL-terminated for safe use with strcasestr */
+	null_terminated = talloc_strndup(mem_ctx, (char *)v->data, v->length);
+	if (null_terminated == NULL) {
+		return;
+	}
+
+	p = strcasestr(null_terminated, oldstr);
+	if (p == NULL) {
+		talloc_free(null_terminated);
+		return;
+	}
+
+	len1 = (p - null_terminated);
 	len2 = strlen(newstr);
-	len3 = v->length - (p+strlen(oldstr) - (char *)v->data);
+	len3 = v->length - (p+strlen(oldstr) - null_terminated);
 	v->length = len1+len2+len3;
 	v->data = talloc_size(mem_ctx, v->length);
 	memcpy(v->data, olddata, len1);
 	memcpy(v->data+len1, newstr, len2);
 	memcpy(v->data+len1+len2, olddata + len1 + strlen(oldstr), len3);
+
+	talloc_free(null_terminated);
 }
 
 /*
@@ -191,12 +206,23 @@ static void proxy_convert_blob(TALLOC_CTX *mem_ctx, struct ldb_val *v,
 static void proxy_convert_value(struct proxy_data *proxy, struct ldb_message *msg, struct ldb_val *v)
 {
 	size_t i;
+	char *null_terminated;
+
+	/* Ensure data is NUL-terminated for safe use with strcasestr */
+	null_terminated = talloc_strndup(msg, (char *)v->data, v->length);
+	if (null_terminated == NULL) {
+		return;
+	}
 
 	for (i=0;proxy->oldstr[i];i++) {
-		char *p = strcasestr((char *)v->data, proxy->oldstr[i]);
+		char *p = strcasestr(null_terminated, proxy->oldstr[i]);
 		if (p == NULL) continue;
+		talloc_free(null_terminated);
 		proxy_convert_blob(msg, v, proxy->oldstr[i], proxy->newstr[i]);
+		return;
 	}
+
+	talloc_free(null_terminated);
 }
 
 
