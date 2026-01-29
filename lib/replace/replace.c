@@ -762,8 +762,10 @@ void *rep_memmem(const void *haystack, size_t haystacklen,
 		if (memcmp(p, needle, needlelen) == 0) {
 			return p;
 		}
+		/* Compute the delta before advancing haystack pointer */
+		size_t delta = (size_t)((const char *)p - (const char *)haystack) + 1;
 		haystack = p+1;
-		haystacklen -= (p - (const char *)haystack) + 1;
+		haystacklen -= delta;
 	}
 	return NULL;
 }
