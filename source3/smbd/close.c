@@ -52,7 +52,12 @@ static NTSTATUS check_magic(struct files_struct *fsp)
 	const char *p;
 	struct connection_struct *conn = fsp->conn;
 	char *fname = NULL;
+	char *parent_dir = NULL;
+	const char *base_name = NULL;
+	struct smb_filename *parent_fname = NULL;
+	struct smb_filename *at_fname = NULL;
 	NTSTATUS status;
+	int unlink_ret;
 
 	if (!*lp_magic_script(talloc_tos(), lp_sub, SNUM(conn))) {
 		return NT_STATUS_OK;
@@ -94,15 +99,102 @@ static NTSTATUS check_magic(struct files_struct *fsp)
 		goto out;
 	}
 
-	if (chmod(fname, 0755) == -1) {
-		status = map_nt_error_from_unix(errno);
-		goto out;
+	/*
+	 * Use fchmod on the file descriptor instead of chmod on the path
+	 * to avoid TOCTOU symlink race conditions.
+	 */
+	if (fsp_get_pathref_fd(fsp) != -1) {
+		if (fchmod(fsp_get_pathref_fd(fsp), 0755) == -1) {
+			status = map_nt_error_from_unix(errno);
+			goto out;
+		}
+	} else {
+		/*
+		 * Fallback for the rare case where we don't have a valid fd.
+		 * This should not happen in normal operation.
+		 */
+		DBG_WARNING("No valid file descriptor for magic script %s, "
+			    "falling back to path-based chmod\n",
+			    fsp_str_dbg(fsp));
+		if (chmod(fname, 0755) == -1) {
+			status = map_nt_error_from_unix(errno);
+			goto out;
+		}
 	}
+
 	ret = smbrun(p, &tmp_fd, NULL);
 	DEBUG(3,("Invoking magic command %s gave %d\n",
 		p,ret));
 
-	unlink(fname);
+	/*
+	 * Use unlinkat with parent directory to avoid TOCTOU race.
+	 * Split the path into directory and basename components.
+	 */
+	if (!parent_dirname(ctx, fname, &parent_dir, &base_name)) {
+		status = NT_STATUS_NO_MEMORY;
+		if (tmp_fd != -1) {
+			close(tmp_fd);
+		}
+		goto out;
+	}
+
+	parent_fname = synthetic_smb_fname(ctx,
+					   parent_dir,
+					   NULL,
+					   NULL,
+					   fsp->fsp_name->twrp,
+					   fsp->fsp_name->flags);
+	if (parent_fname == NULL) {
+		status = NT_STATUS_NO_MEMORY;
+		if (tmp_fd != -1) {
+			close(tmp_fd);
+		}
+		goto out;
+	}
+
+	at_fname = synthetic_smb_fname(ctx,
+				       base_name,
+				       NULL,
+				       NULL,
+				       fsp->fsp_name->twrp,
+				       fsp->fsp_name->flags);
+	if (at_fname == NULL) {
+		status = NT_STATUS_NO_MEMORY;
+		if (tmp_fd != -1) {
+			close(tmp_fd);
+		}
+		goto out;
+	}
+
+	/*
+	 * Open parent directory for unlinkat operation.
+	 * This uses O_PATH internally to avoid permission issues.
+	 */
+	status = openat_pathref_fsp(conn->cwd_fsp, parent_fname);
+	if (!NT_STATUS_IS_OK(status)) {
+		DBG_WARNING("Failed to open parent directory %s for magic "
+			    "script cleanup: %s. Script file may remain.\n",
+			    parent_dir, nt_errstr(status));
+		/*
+		 * If we can't safely unlink using unlinkat, we must not
+		 * fall back to unlink() as that would reintroduce the
+		 * TOCTOU vulnerability. Log the failure and continue.
+		 */
+	} else {
+		/*
+		 * Use VFS unlinkat to safely remove the file.
+		 * The VFS layer ensures we don't follow symlinks.
+		 */
+		unlink_ret = SMB_VFS_UNLINKAT(conn,
+					      parent_fname->fsp,
+					      at_fname,
+					      0);
+		if (unlink_ret == -1) {
+			DBG_WARNING("unlinkat of magic script %s failed: %s\n",
+				    fname, strerror(errno));
+		}
+	}
+
 	if (ret != 0 || tmp_fd == -1) {
 		if (tmp_fd != -1) {
 			close(tmp_fd);
@@ -951,14 +1043,19 @@ static NTSTATUS close_normal_file(struct smb_request *req, files_struct *fsp,
 	}
 	status = ntstatus_keeperror(status, tmp);
 
-	tmp = fd_close(fsp);
-	status = ntstatus_keeperror(status, tmp);
-
-	/* check for magic scripts */
+	/*
+	 * Check for magic scripts before closing the file descriptor.
+	 * This must be done while the fd is still open to avoid TOCTOU
+	 * race conditions where an attacker could replace the file with
+	 * a symlink between fd_close and the chmod/unlink operations.
+	 */
 	if (close_type == NORMAL_CLOSE) {
 		tmp = check_magic(fsp);
 		status = ntstatus_keeperror(status, tmp);
 	}
+
+	tmp = fd_close(fsp);
+	status = ntstatus_keeperror(status, tmp);
 
 	DEBUG(2,("%s closed file %s (numopen=%d) %s\n",
 		conn->session_info->unix_info->unix_name, fsp_str_dbg(fsp),
