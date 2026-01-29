@@ -169,7 +169,7 @@ static krb5_error_code fill_mem_keytab_from_secrets(krb5_context krbctx,
 	krb5_kt_cursor kt_cursor;
 	krb5_keytab_entry kt_entry;
 	krb5_principal princ = NULL;
-	krb5_kvno kvno = 0; /* FIXME: fetch current vno from KDC ? */
+	krb5_kvno kvno;
 	NTSTATUS status;
 
 	if (!secrets_init()) {
@@ -187,6 +187,13 @@ static krb5_error_code fill_mem_keytab_from_secrets(krb5_context krbctx,
 		TALLOC_FREE(frame);
 		return KRB5_LIBOS_CANTREADPWD;
 	}
+
+	/*
+	 * Use password_changes as the kvno. This tracks the number of
+	 * password changes and provides the correct version number for
+	 * Kerberos keys.
+	 */
+	kvno = (krb5_kvno)info->password_changes;
 	ct = &info->password->cleartext_blob;
 
 	if (info->domain_info.dns_domain.string != NULL) {
@@ -279,30 +286,46 @@ static krb5_error_code fill_mem_keytab_from_secrets(krb5_context krbctx,
 	}
 
 	if (info->old_password != NULL) {
-		ret = fill_keytab_from_password(krbctx, *keytab,
-						princ, kvno - 1,
-						info->old_password);
-		if (ret) {
-			DBG_WARNING("fill_keytab_from_password() failed for "
-				    "info->old_password.\n.");
-			goto out;
+		/*
+		 * Only add old_password if kvno is large enough to avoid
+		 * unsigned integer underflow.
+		 */
+		if (kvno >= 1) {
+			ret = fill_keytab_from_password(krbctx, *keytab,
+							princ, kvno - 1,
+							info->old_password);
+			if (ret) {
+				DBG_WARNING("fill_keytab_from_password() failed for "
+					    "info->old_password.\n.");
+				goto out;
+			}
 		}
 	}
 
 	if (info->older_password != NULL) {
-		ret = fill_keytab_from_password(krbctx, *keytab,
-						princ, kvno - 2,
-						info->older_password);
-		if (ret) {
-			DBG_WARNING("fill_keytab_from_password() failed for "
-				    "info->older_password.\n.");
-			goto out;
+		/*
+		 * Only add older_password if kvno is large enough to avoid
+		 * unsigned integer underflow.
+		 */
+		if (kvno >= 2) {
+			ret = fill_keytab_from_password(krbctx, *keytab,
+							princ, kvno - 2,
+							info->older_password);
+			if (ret) {
+				DBG_WARNING("fill_keytab_from_password() failed for "
+					    "info->older_password.\n.");
+				goto out;
+			}
 		}
 	}
 
 	if (info->next_change != NULL) {
+		/*
+		 * next_change contains a future password that hasn't been
+		 * activated yet, so it should have kvno + 1.
+		 */
 		ret = fill_keytab_from_password(krbctx, *keytab,
-						princ, kvno - 3,
+						princ, kvno + 1,
 						info->next_change->password);
 		if (ret) {
 			DBG_WARNING("fill_keytab_from_password() failed for "
