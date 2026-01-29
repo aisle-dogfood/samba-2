@@ -121,11 +121,12 @@ _PUBLIC_ NTSTATUS smb_raw_read_recv(struct smbcli_request *req, union smb_read *
 	case RAW_READ_READBRAW:
 		parms->readbraw.out.nread = req->in.size - NBT_HDR_SIZE;
 		if (parms->readbraw.out.nread >
-		    MAX(parms->readx.in.mincnt, parms->readx.in.maxcnt)) {
+		    MAX(parms->readbraw.in.mincnt, parms->readbraw.in.maxcnt) ||
+		    !smbcli_raw_pull_data(&req->in.bufinfo, req->in.buffer + NBT_HDR_SIZE,
+					   parms->readbraw.out.nread, parms->readbraw.out.data)) {
 			req->status = NT_STATUS_BUFFER_TOO_SMALL;
 			goto failed;
 		}
-		memcpy(parms->readbraw.out.data, req->in.buffer + NBT_HDR_SIZE, parms->readbraw.out.nread);
 		break;
 
 	case RAW_READ_LOCKREAD:
