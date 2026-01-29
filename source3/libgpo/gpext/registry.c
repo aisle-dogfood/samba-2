@@ -76,29 +76,29 @@ static bool reg_parse_value(TALLOC_CTX *mem_ctx,
 
  /*************** not tested from here on ***************/
 		if (strnequal(*value, "**SecureKey=0", 13)) {
-			smb_panic("not supported: **SecureKey=0");
-			*action = GP_REG_ACTION_SEC_KEY_RESET;
-			return true;
+			DBG_WARNING("Unsupported PReg directive '**SecureKey=0' "
+				    "encountered, skipping entry\n");
+			return false;
 		}
-		DEBUG(0,("unknown: SecureKey: %s\n", *value));
-		smb_panic("not supported SecureKey method");
+		DBG_WARNING("Unsupported SecureKey method '%s' "
+			    "encountered, skipping entry\n", *value);
 		return false;
 	}
 
 	if (strnequal(*value, "**DeleteValues", strlen("**DeleteValues"))) {
-		smb_panic("not supported: **DeleteValues");
-		*action = GP_REG_ACTION_DEL_VALUES;
+		DBG_WARNING("Unsupported PReg directive '**DeleteValues' "
+			    "encountered, skipping entry\n");
 		return false;
 	}
 
 	if (strnequal(*value, "**DeleteKeys", strlen("**DeleteKeys"))) {
-		smb_panic("not supported: **DeleteKeys");
-		*action = GP_REG_ACTION_DEL_KEYS;
+		DBG_WARNING("Unsupported PReg directive '**DeleteKeys' "
+			    "encountered, skipping entry\n");
 		return false;
 	}
 
-	DEBUG(0,("unknown value: %s\n", *value));
-	smb_panic(*value);
+	DBG_WARNING("Unknown PReg value directive '%s' "
+		    "encountered, skipping entry\n", *value);
 	return false;
 }
 
@@ -211,8 +211,14 @@ static NTSTATUS reg_parse_registry(TALLOC_CTX *mem_ctx,
 		if (!gp_reg_entry_from_file_entry(mem_ctx,
 						  &r.entries[i],
 						  &r_entry)) {
-			status = NT_STATUS_NO_MEMORY;
-			goto out;
+			/*
+			 * Failed to parse entry - could be unsupported
+			 * directive or memory error. Log and skip this
+			 * entry but continue processing remaining entries.
+			 */
+			DBG_WARNING("Failed to process registry entry %d, "
+				    "skipping\n", i);
+			continue;
 		}
 
 		if (!add_gp_registry_entry_to_array(mem_ctx,
