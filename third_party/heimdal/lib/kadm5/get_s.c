@@ -336,23 +336,11 @@ kadm5_s_get_principal(void *server_handle,
                 goto out;
         }
 	/*
-	 * If the client was allowed to get key data, let it have the
-	 * password too.
+	 * Security fix: Do not include plaintext passwords in TL-data.
+	 * Returning plaintext passwords to clients is a high-risk practice
+	 * even for privileged clients and can lead to inadvertent disclosure.
+	 * The password retrieval code that was here has been removed.
 	 */
-	if (mask & KADM5_KEY_DATA) {
-	    heim_utf8_string pw;
-
-            /* XXX But not if the client doesn't have ext-keys */
-	    ret = hdb_entry_get_password(context->context,
-					 context->db, &ent, &pw);
-	    if (ret == 0) {
-		ret = add_tl_data(out, KRB5_TL_PASSWORD, pw, strlen(pw) + 1);
-		free(pw);
-                if (ret)
-                    goto out;
-	    }
-	    krb5_clear_error_message(context->context);
-	}
 
         ret = hdb_entry_get_pkinit_acl(&ent, &acl);
 	if (ret == 0 && acl) {

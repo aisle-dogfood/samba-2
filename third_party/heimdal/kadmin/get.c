@@ -62,7 +62,7 @@ static struct field_name {
     { "policy", KADM5_POLICY, 0, 0, "Policy", "Policy", 0 },
     { "keytypes", KADM5_KEY_DATA, 0, KADM5_PRINCIPAL | KADM5_KVNO, "Keytypes", "Keytypes", 0 },
     { "server-keytypes", KADM5_TL_DATA, KRB5_TL_ETYPES, 0, "Server keytypes", "Supported keytypes (servers)", 0 },
-    { "password", KADM5_TL_DATA, KRB5_TL_PASSWORD, KADM5_KEY_DATA, "Password", "Password", 0 },
+    /* "password" field removed for security - plaintext passwords should not be transmitted */
     { "pkinit-acl", KADM5_TL_DATA, KRB5_TL_PKINIT_ACL, 0, "PK-INIT ACL", "PK-INIT ACL", 0 },
     { "aliases", KADM5_TL_DATA, KRB5_TL_ALIASES, 0, "Aliases", "Aliases", 0 },
     { "hist-kvno-diff-clnt", KADM5_TL_DATA, KRB5_TL_HIST_KVNO_DIFF_CLNT, 0, "Clnt hist keys", "Historic keys allowed for client", 0 },
@@ -331,11 +331,7 @@ format_field(struct get_entry_data *data,
 	}
 
 	switch (subfield) {
-	case KRB5_TL_PASSWORD:
-	    snprintf(buf, buf_len, "\"%.*s\"",
-		     (int)tl->tl_data_length,
-		     (const char *)tl->tl_data_contents);
-	    break;
+	/* KRB5_TL_PASSWORD case removed for security - plaintext passwords should not be transmitted */
 	case KRB5_TL_ETYPES: {
             HDB_EncTypeList etypes;
 	    size_t i, size;
