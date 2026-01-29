@@ -87,6 +87,22 @@ gss_import_sec_context(OM_uint32 *minor_status,
             if (ret != GSS_S_COMPLETE)
                 goto failure;
 
+            /* Validate buffer length against target length to prevent overflow */
+            if (buf.length > target_len) {
+                _gss_mg_log(1, "gss-isc: buffer length %zu exceeds target length %u",
+                    buf.length, target_len);
+                ret = GSS_S_DEFECTIVE_TOKEN;
+                goto failure;
+            }
+
+            /* Enforce reasonable upper bound to prevent excessive allocation */
+            if (target_len > 16 * 1024 * 1024) {
+                _gss_mg_log(1, "gss-isc: target length %u exceeds maximum allowed size",
+                    target_len);
+                ret = GSS_S_DEFECTIVE_TOKEN;
+                goto failure;
+            }
+
             ctx->gc_free_this = ctx->gc_input.value = calloc(target_len, 1);
 	    if (ctx->gc_input.value == NULL)
 		goto failure;
