@@ -2527,6 +2527,12 @@ static struct tevent_req *smbc_notify_cb_send(
 	return req;
 }
 
+/*
+ * Maximum number of notify changes to process in a single callback.
+ * This prevents unbounded stack allocation from server-controlled values.
+ */
+#define SMBC_NOTIFY_MAX_CHANGES 8192
+
 static void smbc_notify_cb_got_changes(struct tevent_req *subreq)
 {
 	struct tevent_req *req = tevent_req_callback_data(
@@ -2537,6 +2543,8 @@ static void smbc_notify_cb_got_changes(struct tevent_req *subreq)
 	struct notify_change *changes;
 	NTSTATUS status;
 	int cb_ret;
+	struct smbc_notify_callback_action *actions = NULL;
+	uint32_t i;
 
 	status = cli_notify_recv(subreq, state, &num_changes, &changes);
 	TALLOC_FREE(subreq);
@@ -2544,18 +2552,38 @@ static void smbc_notify_cb_got_changes(struct tevent_req *subreq)
 		return;
 	}
 
-	{
-		struct smbc_notify_callback_action actions[num_changes];
-		uint32_t i;
+	/*
+	 * Validate num_changes to prevent unbounded allocation.
+	 * Reject responses that exceed the maximum.
+	 */
+	if (num_changes > SMBC_NOTIFY_MAX_CHANGES) {
+		TALLOC_FREE(changes);
+		tevent_req_nterror(req, NT_STATUS_INVALID_NETWORK_RESPONSE);
+		return;
+	}
+
+	/*
+	 * Allocate actions array on the heap instead of stack
+	 * to prevent stack overflow from large server-controlled sizes.
+	 */
+	if (num_changes > 0) {
+		actions = talloc_array(state, struct smbc_notify_callback_action,
+				       num_changes);
+		if (actions == NULL) {
+			TALLOC_FREE(changes);
+			tevent_req_oom(req);
+			return;
+		}
 
 		for (i=0; i<num_changes; i++) {
 			actions[i].action = changes[i].action;
 			actions[i].filename = changes[i].name;
 		}
-
-		cb_ret = state->cb(actions, num_changes, state->private_data);
 	}
 
+	cb_ret = state->cb(actions, num_changes, state->private_data);
+
+	TALLOC_FREE(actions);
 	TALLOC_FREE(changes);
 
 	if (cb_ret != 0) {
