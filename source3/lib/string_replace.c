@@ -26,7 +26,7 @@
 #include "lib/util/string_wrappers.h"
 
 #define MAP_SIZE        0xFF
-#define MAP_NUM         0x101 /* max unicode charval / MAP_SIZE */
+#define MAP_NUM         0x102 /* (max unicode charval / MAP_SIZE) + 1 */
 #define T_OFFSET(_v_)   ((_v_ % MAP_SIZE))
 #define T_START(_v_)    (((_v_ / MAP_SIZE) * MAP_SIZE))
 #define T_PICK(_v_)     ((_v_ / MAP_SIZE))
@@ -72,6 +72,10 @@ static bool build_ranges(struct char_mappings **cmaps,
 			 long unix_map,
 			 long windows_map)
 {
+
+	if (T_PICK(unix_map) >= MAP_NUM || T_PICK(windows_map) >= MAP_NUM) {
+		return False;
+	}
 
 	if (!cmaps[T_PICK(unix_map)]) {
 		if (!build_table(&cmaps[T_PICK(unix_map)], unix_map))
@@ -159,6 +163,10 @@ int string_replace_allocate(connection_struct *conn,
 			break;
 		}
 		if (cmaps == NULL) {
+			continue;
+		}
+		if (T_PICK((*ptr)) >= MAP_NUM) {
+			/* out of range, skip */
 			continue;
 		}
 		map = cmaps[T_PICK((*ptr))];
