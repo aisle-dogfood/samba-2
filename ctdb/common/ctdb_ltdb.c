@@ -356,11 +356,11 @@ int ctdb_trackingdb_add_pnn(struct ctdb_context *ctdb, TDB_DATA *data, uint32_t 
 		char *buf;
 
 		buf = malloc(byte_pos + 1);
-		memset(buf, 0, byte_pos + 1);
 		if (buf == NULL) {
 			DEBUG(DEBUG_ERR, ("Out of memory when allocating buffer of %d bytes for trackingdb\n", byte_pos + 1));
 			return -1;
 		}
+		memset(buf, 0, byte_pos + 1);
 		if (data->dptr != NULL) {
 			memcpy(buf, data->dptr, data->dsize);
 			free(data->dptr);
