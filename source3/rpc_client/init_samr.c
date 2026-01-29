@@ -28,6 +28,10 @@
 
 /*************************************************************************
  inits a samr_CryptPasswordEx structure
+ 
+ WARNING: This function uses weak RC4 encryption and should only be used
+ for compatibility with legacy systems. Prefer init_samr_CryptPasswordAES
+ for new implementations.
  *************************************************************************/
 
 NTSTATUS init_samr_CryptPasswordEx(const char *pwd,
@@ -39,6 +43,10 @@ NTSTATUS init_samr_CryptPasswordEx(const char *pwd,
 
 /*************************************************************************
  inits a samr_CryptPassword structure
+ 
+ WARNING: This function uses weak ARCFOUR-128 (RC4) encryption and should
+ only be used for compatibility with legacy systems. Prefer
+ init_samr_CryptPasswordAES for new implementations.
  *************************************************************************/
 
 NTSTATUS init_samr_CryptPassword(const char *pwd,
