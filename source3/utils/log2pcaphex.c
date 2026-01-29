@@ -213,6 +213,15 @@ static void read_log_msg(FILE *in, unsigned char **_buffer,
 	unsigned char *buffer;
 	int tmp; long i;
 	assert(fscanf(in, " size=%hu\n", buffersize)); line_num++;
+	
+	/* Validate buffer size to prevent out-of-bounds access */
+	if (*buffersize < MIN_SMB_SIZE) {
+		fprintf(stderr, "Error: Invalid buffer size %hu at line %ld. "
+			"Minimum required is %d bytes.\n",
+			*buffersize, line_num, MIN_SMB_SIZE);
+		exit(1);
+	}
+	
 	buffer = (unsigned char *)malloc(*buffersize+4); /* +4 for NBSS Header */
 	memset(buffer, 0, *buffersize+4);
 	/* NetBIOS Session Service */
@@ -235,6 +244,16 @@ static void read_log_msg(FILE *in, unsigned char **_buffer,
 	assert(fscanf(in, "  smb_uid=%d\n", &tmp)); memcpy(buffer+smb_uid, &tmp, 2); line_num++;
 	assert(fscanf(in, "  smb_mid=%d\n", &tmp)); memcpy(buffer+smb_mid, &tmp, 2); line_num++;
 	assert(fscanf(in, "  smt_wct=%d\n", &tmp)); buffer[smb_wct] = tmp; line_num++;
+	
+	/* Validate word count to prevent buffer overflow */
+	if (buffer[smb_wct] > 0 && (smb_vwv + buffer[smb_wct]*2 + 2) > (*buffersize + 4)) {
+		fprintf(stderr, "Error: Invalid word count %d at line %ld. "
+			"Would exceed buffer size.\n",
+			buffer[smb_wct], line_num);
+		free(buffer);
+		exit(1);
+	}
+	
 	for(i = 0; i < buffer[smb_wct]; i++) {
 		assert(fscanf(in, "  smb_vwv[%*3d]=%*5d (0x%X)\n", &tmp)); line_num++;
 		memcpy(buffer+smb_vwv+i*2, &tmp, 2);
