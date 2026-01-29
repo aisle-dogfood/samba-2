@@ -8,6 +8,7 @@ from subprocess import call, check_call, Popen, PIPE
 import os
 import tempfile
 import sys
+import shlex
 from optparse import OptionParser
 
 parser = OptionParser()
@@ -36,12 +37,17 @@ parser.add_option("", "--clean", help="run make clean before each build",
 def run_cmd(cmd, dir=".", show=True, output=False, checkfail=True):
     if show:
         print("Running: '%s' in '%s'" % (cmd, dir))
-    if output:
-        return Popen([cmd], shell=True, stdout=PIPE, cwd=dir).communicate()[0]
-    elif checkfail:
-        return check_call(cmd, shell=True, cwd=dir)
+    # Convert string command to list for shell=False
+    if isinstance(cmd, str):
+        cmd_list = shlex.split(cmd)
     else:
-        return call(cmd, shell=True, cwd=dir)
+        cmd_list = cmd
+    if output:
+        return Popen(cmd_list, shell=False, stdout=PIPE, cwd=dir).communicate()[0]
+    elif checkfail:
+        return check_call(cmd_list, shell=False, cwd=dir)
+    else:
+        return call(cmd_list, shell=False, cwd=dir)
 
 
 def find_git_root():
