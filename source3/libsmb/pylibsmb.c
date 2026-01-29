@@ -2424,7 +2424,7 @@ static NTSTATUS list_helper(struct file_info *finfo,
 	 * Build a dictionary representing the file info.
 	 * Note: Windows does not always return short_name (so it may be None)
 	 */
-	file = Py_BuildValue("{s:s,s:i,s:s,s:O,s:l,s:k}",
+	file = Py_BuildValue("{s:s,s:i,s:z,s:O,s:l,s:k}",
 			     "name",
 			     finfo->name,
 			     "attrib",
@@ -3350,7 +3350,7 @@ static PyMethodDef py_cli_state_methods[] = {
 	  "FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_ARCHIVE\n\n"
 	  "\t\tList contents of a directory. The keys are, \n"
 	  "\t\t\tname: Long name of the directory item\n"
-	  "\t\t\tshort_name: Short name of the directory item\n"
+	  "\t\t\tshort_name: Short name of the directory item (may be None)\n"
 	  "\t\t\tsize: File size in bytes\n"
 	  "\t\t\tattrib: Attributes\n"
 	  "\t\t\tmtime: Modification time\n" },
