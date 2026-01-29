@@ -118,6 +118,9 @@ static char **completion_fn(const char *text, int start, int end)
 					return NULL;
 				}
 				count++;
+				if (count >= MAX_COMPLETIONS-1) {
+					break;
+				}
 			}
 		}
 		commands = commands->next;
