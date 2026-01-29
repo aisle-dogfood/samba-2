@@ -28,6 +28,12 @@
 #include "libcli/ldap/ldap_proto.h"
 #include "dsdb/samdb/samdb.h"
 
+/*
+ * Maximum number of dereference results to prevent memory exhaustion
+ * from unbounded allocations in decode_openldap_dereference
+ */
+#define LDAP_MAX_DEREFERENCE_RESULTS 1024
+
 static bool decode_server_sort_response(void *mem_ctx, DATA_BLOB in, void *_out)
 {
 	void **out = _out;
@@ -1160,6 +1166,11 @@ static bool decode_openldap_dereference(void *mem_ctx, DATA_BLOB in, void *_out)
 	}
 
 	while (asn1_tag_remaining(data) > 0) {
+		/* Enforce maximum number of dereference results to prevent DoS */
+		if (i >= LDAP_MAX_DEREFERENCE_RESULTS) {
+			return false;
+		}
+		
 		r = talloc_realloc(control, r, struct dsdb_openldap_dereference_result *, i + 2);
 		if (!r) {
 			return false;
