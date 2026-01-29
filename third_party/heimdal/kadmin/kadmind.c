@@ -53,6 +53,7 @@ static int version_flag;
 static int debug_flag;
 static int readonly_flag;
 static char *port_str;
+static char *listen_addr_str;
 char *realm;
 int list_chunk_size = -1;
 
@@ -95,6 +96,8 @@ static struct getargs args[] = {
     },
     {	"ports",	'p',	arg_string, &port_str,
 	"ports to listen to", "port" },
+    {	"listen-address", 0,	arg_string, &listen_addr_str,
+	"address to listen on (default: all interfaces)", "address" },
     {	"read-only",	0,	arg_flag,   &readonly_flag,
 	"read-only operations", NULL },
 #ifndef WIN32
@@ -217,7 +220,7 @@ main(int argc, char **argv)
 	mini_inetd(debug_port, &sfd);
     } else {
 #ifdef _WIN32
-	start_server(context, port_str);
+	start_server(context, port_str, listen_addr_str);
 #else
 	struct sockaddr_storage __ss;
 	struct sockaddr *sa = (struct sockaddr *)&__ss;
@@ -230,7 +233,7 @@ main(int argc, char **argv)
 
 	if(roken_getsockname(STDIN_FILENO, sa, &sa_size) < 0 &&
 	   rk_SOCK_ERRNO == ENOTSOCK) {
-	    start_server(context, port_str);
+	    start_server(context, port_str, listen_addr_str);
 	}
 #endif /* _WIN32 */
 	sfd = STDIN_FILENO;

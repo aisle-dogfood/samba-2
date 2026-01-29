@@ -229,7 +229,7 @@ wait_for_connection(krb5_context contextp,
 
 
 void
-start_server(krb5_context contextp, const char *port_str)
+start_server(krb5_context contextp, const char *port_str, const char *listen_addr)
 {
     int e;
     struct kadm_port *p;
@@ -255,10 +255,10 @@ start_server(krb5_context contextp, const char *port_str)
 	    hints.ai_flags &= ~AI_CANONNAME;
 	    hints.ai_flags |= AI_NUMERICHOST|AI_NUMERICSERV;
 	}
-	e = getaddrinfo(NULL, p->port, &hints, &ai);
+	e = getaddrinfo(listen_addr, p->port, &hints, &ai);
 	if(e) {
 	    snprintf(portstr, sizeof(portstr), "%u", p->def_port);
-	    e = getaddrinfo(NULL, portstr, &hints, &ai);
+	    e = getaddrinfo(listen_addr, portstr, &hints, &ai);
 	}
 
 	if(e) {
