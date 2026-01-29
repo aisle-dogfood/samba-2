@@ -60,11 +60,18 @@ static void logit(const char *format, ...)
 {
 	va_list ap;
 	FILE *f;
+	int fd;
 	if (!debug_enabled) {
 		return;
 	}
-	f = fopen("/tmp/WINBIND_DEBUG.log", "a");
-	if (!f) return;
+	/* Open with restricted permissions (0600) to prevent credential exposure */
+	fd = open("/tmp/WINBIND_DEBUG.log", O_WRONLY|O_APPEND|O_CREAT, 0600);
+	if (fd == -1) return;
+	f = fdopen(fd, "a");
+	if (!f) {
+		close(fd);
+		return;
+	}
 	va_start(ap, format);
 	vfprintf(f, format, ap);
 	va_end(ap);
@@ -915,7 +922,7 @@ static int wb_aix_authenticate(char *user, char *pass,
         NSS_STATUS result;
 	char *r_user = user;
 
-	logit("authenticate '%s' response='%s'\n", user, pass);
+	logit("authenticate '%s'\n", user);
 
 	*reenter = 0;
 	*message = NULL;
@@ -973,7 +980,7 @@ static int wb_aix_chpass(char *user, char *oldpass, char *newpass, char **messag
 		}
 	}
 
-	logit("chpass '%s' old='%s' new='%s'\n", r_user, oldpass, newpass);
+	logit("chpass '%s'\n", r_user);
 
 	*message = NULL;
 
