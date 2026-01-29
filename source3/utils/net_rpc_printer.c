@@ -647,13 +647,15 @@ static NTSTATUS copy_print_driver_3(struct net_context *c,
 	if (!NT_STATUS_IS_OK(nt_status))
 		return nt_status;
 
-	for (i=0; r->dependent_files[i] != NULL; i++) {
+	if (r->dependent_files) {
+		for (i=0; r->dependent_files[i] != NULL; i++) {
 
-		nt_status = net_copy_driverfile(c, mem_ctx,
-				cli_share_src, cli_share_dst,
-				r->dependent_files[i], short_archi);
-		if (!NT_STATUS_IS_OK(nt_status)) {
-			return nt_status;
+			nt_status = net_copy_driverfile(c, mem_ctx,
+					cli_share_src, cli_share_dst,
+					r->dependent_files[i], short_archi);
+			if (!NT_STATUS_IS_OK(nt_status)) {
+				return nt_status;
+			}
 		}
 	}
 
