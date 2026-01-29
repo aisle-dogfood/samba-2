@@ -1927,6 +1927,15 @@ static void process_wins_dmb_query_request(struct subnet_record *subrec,
 		return;
 	}
 
+	/* The netbios reply packet data section is limited to 576 bytes.  In theory 
+	 * this should give us space for 96 addresses, but in practice, 86 appears 
+	 * to be the max (don't know why).  If we send any more than that, 
+	 * reply_netbios_packet will fail to send a reply to avoid a memcpy buffer 
+	 * overflow.  Keep the count to 85 and it will be ok */
+	if(num_ips > 85) {
+		num_ips = 85;
+	}
+
 	if((prdata = (char *)SMB_MALLOC( num_ips * 6 )) == NULL) {
 		DEBUG(0,("process_wins_dmb_query_request: Malloc fail !.\n"));
 		return;
@@ -1943,9 +1952,15 @@ static void process_wins_dmb_query_request(struct subnet_record *subrec,
 		if( WINS_STATE_ACTIVE(namerec) && namerec->name.name_type == 0x1b) {
 			int i;
 			for(i = 0; i < namerec->data.num_ips; i++) {
+				if(num_ips >= 85) {
+					break;
+				}
 				set_nb_flags(&prdata[num_ips * 6],namerec->data.nb_flags);
 				putip((char *)&prdata[(num_ips * 6) + 2], &namerec->data.ip[i]);
 				num_ips++;
+			}
+			if(num_ips >= 85) {
+				break;
 			}
 		}
 	}
