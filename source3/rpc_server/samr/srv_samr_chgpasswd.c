@@ -618,7 +618,15 @@ the string %%u, and the given string %s does not.\n", passwordprogram ));
 		}
 	}
 
-	passwordprogram = talloc_string_sub(ctx, passwordprogram, "%u", name);
+	/* Escape the username to prevent command injection via shell metacharacters */
+	char *escaped_name = escape_shell_string(name);
+	if (!escaped_name) {
+		DEBUG(0, ("chgpasswd: escape_shell_string failed for username: %s\n", name));
+		return false;
+	}
+
+	passwordprogram = talloc_string_sub(ctx, passwordprogram, "%u", escaped_name);
+	SAFE_FREE(escaped_name);
 	if (!passwordprogram) {
 		return false;
 	}
@@ -1025,8 +1033,16 @@ NTSTATUS check_password_complexity(const char *username,
 		return NT_STATUS_OK;
 	}
 
+	/* Escape the username to prevent command injection via shell metacharacters */
+	char *escaped_username = escape_shell_string(username);
+	if (!escaped_username) {
+		DEBUG(0, ("check_password_complexity: escape_shell_string failed for username: %s\n", username));
+		return NT_STATUS_PASSWORD_RESTRICTION;
+	}
+
 	cmd = talloc_string_sub(tosctx, lp_check_password_script(tosctx, lp_sub), "%u",
-				username);
+				escaped_username);
+	SAFE_FREE(escaped_username);
 	if (!cmd) {
 		return NT_STATUS_PASSWORD_RESTRICTION;
 	}
