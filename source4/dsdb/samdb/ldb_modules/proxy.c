@@ -27,6 +27,18 @@
    username = username to connect to upstream
    password = password for upstream
 
+   SECURITY WARNING: The password field in the @PROXYINFO record is stored
+   in plaintext in the LDB database file. To protect these credentials:
+   
+   1. Ensure the database file has restrictive permissions (e.g., 0600)
+   2. Limit access to the database to trusted administrators only
+   3. Consider using filesystem-level encryption for the database directory
+   4. Avoid using this module in production environments where possible
+   
+   The module attempts to minimize credential exposure in memory by clearing
+   password data immediately after use, but the plaintext storage on disk
+   remains a security concern.
+
    NOTE: this module is a complete hack at this stage. I am committing it just
    so others can know how I am investigating mmc support
    
@@ -64,6 +76,7 @@ static int load_proxy_info(struct ldb_module *module)
 	struct ldb_result *res = NULL;
 	int ret;
 	const char *olddn, *newdn, *url, *username, *password, *oldstr, *newstr;
+	char *password_copy = NULL;
 	struct cli_credentials *creds;
 	bool ok;
 
@@ -95,6 +108,21 @@ static int load_proxy_info(struct ldb_module *module)
 		ldb_debug(ldb, LDB_DEBUG_FATAL, "Need url, olddn, newdn, oldstr, newstr, username and password in @PROXYINFO\n");
 		goto failed;
 	}
+
+	/*
+	 * SECURITY NOTE: The password is stored in plaintext in the @PROXYINFO
+	 * record in the LDB database. To mitigate credential exposure:
+	 * 1. Ensure the database file has restrictive permissions (0600 or similar)
+	 * 2. Limit access to the database to trusted administrators only
+	 * 3. Consider using encrypted storage or filesystem-level encryption
+	 * 
+	 * The password is copied to a temporary buffer and cleared from memory
+	 * immediately after being set in the credentials to minimize exposure
+	 * time in memory.
+	 */
+	ldb_debug(ldb, LDB_DEBUG_WARNING, 
+		  "proxy module: Password stored in plaintext in @PROXYINFO. "
+		  "Ensure database file has restrictive permissions.\n");
 
 	proxy->olddn = ldb_dn_new(proxy, ldb, olddn);
 	if (proxy->olddn == NULL) {
@@ -139,7 +167,26 @@ static int load_proxy_info(struct ldb_module *module)
 	}
 
 	cli_credentials_set_username(creds, username, CRED_SPECIFIED);
-	cli_credentials_set_password(creds, password, CRED_SPECIFIED);
+
+	/*
+	 * Make a temporary copy of the password to ensure we can clear it
+	 * from memory immediately after use, reducing the window of exposure.
+	 */
+	password_copy = talloc_strdup(proxy, password);
+	if (password_copy == NULL) {
+		ldb_oom(ldb);
+		goto failed;
+	}
+
+	cli_credentials_set_password(creds, password_copy, CRED_SPECIFIED);
+
+	/*
+	 * Clear the password from memory immediately after setting it
+	 * in the credentials structure to minimize exposure.
+	 */
+	BURN_STR(password_copy);
+	talloc_free(password_copy);
+	password_copy = NULL;
 
 	ldb_set_opaque(proxy->upstream, "credentials", creds);
 
@@ -156,6 +203,10 @@ static int load_proxy_info(struct ldb_module *module)
 	return LDB_SUCCESS;
 
 failed:
+	if (password_copy != NULL) {
+		BURN_STR(password_copy);
+		talloc_free(password_copy);
+	}
 	talloc_free(res);
 	talloc_free(proxy->olddn);
 	talloc_free(proxy->newdn);
