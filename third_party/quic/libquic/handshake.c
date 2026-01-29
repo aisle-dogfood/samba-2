@@ -24,6 +24,8 @@
 #include <errno.h>
 #include <stdio.h>
 #include <poll.h>
+#include <time.h>
+#include <pthread.h>
 
 #include "netinet/quic.h"
 
@@ -646,10 +648,129 @@ static int quic_check_rmsg_level(struct quic_rmsg *rmsg)
 	return 0;
 }
 
+/* Anti-replay token storage entry */
+struct quic_token_entry {
+	struct quic_token_entry *next;
+	time_t exp_time;
+	unsigned int key_size;
+	unsigned int data_size;
+	unsigned char key_data[];  /* key followed by data */
+};
+
+/* Anti-replay token database */
+struct quic_token_db {
+	struct quic_token_entry *entries;
+	pthread_mutex_t lock;
+};
+
+static struct quic_token_db quic_token_storage = {
+	.entries = NULL,
+	.lock = PTHREAD_MUTEX_INITIALIZER
+};
+
+/* Clean up expired tokens from the database */
+static void quic_storage_cleanup_expired(struct quic_token_db *db)
+{
+	struct quic_token_entry *entry, *prev, *next;
+	time_t now = time(NULL);
+
+	prev = NULL;
+	entry = db->entries;
+	
+	while (entry) {
+		next = entry->next;
+		if (entry->exp_time <= now) {
+			/* Remove expired entry */
+			if (prev)
+				prev->next = next;
+			else
+				db->entries = next;
+			
+			/* Securely clear and free */
+			memset(entry, 0, sizeof(*entry) + entry->key_size + entry->data_size);
+			free(entry);
+		} else {
+			prev = entry;
+		}
+		entry = next;
+	}
+}
+
+/* Add a token to the anti-replay database */
 static int quic_storage_add(void *dbf, time_t exp_time, const gnutls_datum_t *key,
 			    const gnutls_datum_t *data)
 {
+	struct quic_token_db *db = &quic_token_storage;
+	struct quic_token_entry *new_entry, *entry;
+	unsigned char *ptr;
+	time_t now;
+
+	if (!key || !key->data || key->size == 0)
+		return GNUTLS_E_INVALID_REQUEST;
+
+	pthread_mutex_lock(&db->lock);
+
+	/* Check if token already exists (replay attempt) */
+	for (entry = db->entries; entry; entry = entry->next) {
+		if (entry->key_size == key->size &&
+		    memcmp(entry->key_data, key->data, key->size) == 0) {
+			/* Token already exists - this is a replay */
+			pthread_mutex_unlock(&db->lock);
+			return GNUTLS_E_DB_ENTRY_EXISTS;
+		}
+	}
+
+	/* Cleanup expired entries periodically */
+	now = time(NULL);
+	if (exp_time > now)
+		quic_storage_cleanup_expired(db);
+
+	/* Allocate new entry */
+	new_entry = malloc(sizeof(*new_entry) + key->size + 
+			   (data ? data->size : 0));
+	if (!new_entry) {
+		pthread_mutex_unlock(&db->lock);
+		return GNUTLS_E_MEMORY_ERROR;
+	}
+
+	/* Initialize entry */
+	new_entry->exp_time = exp_time;
+	new_entry->key_size = key->size;
+	new_entry->data_size = data ? data->size : 0;
+	
+	ptr = new_entry->key_data;
+	memcpy(ptr, key->data, key->size);
+	if (data && data->size > 0) {
+		ptr += key->size;
+		memcpy(ptr, data->data, data->size);
+	}
+
+	/* Add to list */
+	new_entry->next = db->entries;
+	db->entries = new_entry;
+
+	pthread_mutex_unlock(&db->lock);
 	return 0;
+}
+
+/* Clean up all tokens from the database */
+static void quic_storage_cleanup_all(struct quic_token_db *db)
+{
+	struct quic_token_entry *entry, *next;
+
+	pthread_mutex_lock(&db->lock);
+	
+	entry = db->entries;
+	while (entry) {
+		next = entry->next;
+		/* Securely clear and free */
+		memset(entry, 0, sizeof(*entry) + entry->key_size + entry->data_size);
+		free(entry);
+		entry = next;
+	}
+	db->entries = NULL;
+	
+	pthread_mutex_unlock(&db->lock);
 }
 
 static gnutls_anti_replay_t quic_anti_replay;
