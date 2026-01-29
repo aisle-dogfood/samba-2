@@ -39,9 +39,11 @@ struct regshell_context {
 
 static WERROR get_full_path(struct regshell_context *ctx, const char *path, char **ret_path)
 {
-	const char *dir;
+	char *dir;
 	char *tmp;
 	char *new_path;
+	char *path_copy;
+	char *saveptr;
 
 	if (path[0] == '\\') {
 		new_path = talloc_strdup(ctx, "");
@@ -49,8 +51,16 @@ static WERROR get_full_path(struct regshell_context *ctx, const char *path, char
  		new_path = talloc_strdup(ctx, ctx->path);
 	}
 
-	dir = strtok(discard_const_p(char, path), "\\");
+	/* Create a mutable copy of path for strtok_r */
+	path_copy = talloc_strdup(ctx, path);
+	if (path_copy == NULL) {
+		talloc_free(new_path);
+		return WERR_NOT_ENOUGH_MEMORY;
+	}
+
+	dir = strtok_r(path_copy, "\\", &saveptr);
 	if (dir == NULL) {
+		talloc_free(path_copy);
 		*ret_path = new_path;
 		return WERR_OK;
 	}
@@ -78,8 +88,9 @@ static WERROR get_full_path(struct regshell_context *ctx, const char *path, char
 		}
 		talloc_free(tmp);
 
-	} while ((dir = strtok(NULL, "\\")));
+	} while ((dir = strtok_r(NULL, "\\", &saveptr)));
 
+	talloc_free(path_copy);
 	*ret_path = new_path;
 	return WERR_OK;
 }
